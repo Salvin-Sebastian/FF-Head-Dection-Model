@@ -55,15 +55,22 @@ jobs:
 
       - name: Start YouTube PO Token provider (bgutil)
         run: |
-          (docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 ghcr.io/jim60105/bgutil-pot:latest || \
-           docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:latest || true)
-          for i in $(seq 1 10); do
-            if curl -sf http://127.0.0.1:4416/ >/dev/null 2>&1; then
-              echo "bgutil PO token server ready on 127.0.0.1:4416"
+          (docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:2.0.2 || \
+           docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 ghcr.io/jim60105/bgutil-pot:latest || true)
+          READY=0
+          for i in $(seq 1 15); do
+            PING_OUT=$(curl -sf http://127.0.0.1:4416/ping 2>/dev/null || true)
+            if [ -n "$PING_OUT" ]; then
+              echo "bgutil PO token server ready on 127.0.0.1:4416: $PING_OUT"
+              READY=1
               break
             fi
             sleep 1
           done
+          if [ "$READY" -ne 1 ]; then
+            echo "WARNING: bgutil PO token server did not answer /ping:"
+            docker logs bgutil-provider || true
+          fi
 
       - name: Harvest YouTube gameplay & fine-tune HeadDetectorCNN
         env:

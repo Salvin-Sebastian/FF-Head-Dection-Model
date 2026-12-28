@@ -139,11 +139,11 @@ def _build_ytdlp_download_attempts(cookies_file: str = None) -> list:
     attempts = []
     if has_cookies:
         attempts.append(("with cookies", cookies_file, None))
-        attempts.append(("with cookies + web_embedded/tv", cookies_file, "youtube:player_client=web_embedded,mweb,tv"))
-        attempts.append(("without cookies + tv/web_embedded", None, "youtube:player_client=tv,web_embedded,mweb"))
+        attempts.append(("with cookies + mweb/tv", cookies_file, "youtube:player-client=mweb,tv"))
+        attempts.append(("without cookies + mweb/tv", None, "youtube:player-client=mweb,tv"))
     else:
         attempts.append(("without cookies", None, None))
-        attempts.append(("without cookies + tv/web_embedded", None, "youtube:player_client=tv,web_embedded,mweb"))
+        attempts.append(("without cookies + mweb/tv", None, "youtube:player-client=mweb,tv"))
     return attempts
 
 
@@ -191,8 +191,7 @@ def download_gameplay_segments(
             continue
 
         downloaded = False
-        last_err = ""
-        last_label = ""
+        attempt_errors = []
         logger.info(f"Downloading {vid} seg {seg_i+1}/{len(fractions)} ({section}): {video['title'][:60]}")
 
         for label, attempt_cookies, extractor_args in attempts:
@@ -221,24 +220,21 @@ def download_gameplay_segments(
                         os.remove(p)
                     except OSError:
                         pass
-            last_err = (res.stderr or res.stdout or "").strip()
-            last_label = label
+            err_txt = (res.stderr or res.stdout or "").strip()
+            attempt_errors.append((label, err_txt))
 
         if not downloaded:
-            err_summary = _summarize_ytdlp_error(last_err)
-            err_low = last_err.lower()
-            if any(k in err_low for k in (
+            all_low = "\n".join(err for _, err in attempt_errors).lower()
+            is_auth = any(k in all_low for k in (
                 "not a bot", "--cookies", "sign in", "403: forbidden",
                 "http error 403", "failed to extract any player response",
-            )):
-                if status_out is not None:
-                    status_out["auth_blocked"] = True
+            ))
+            if is_auth and status_out is not None:
+                status_out["auth_blocked"] = True
+            for label, err_txt in attempt_errors:
                 logger.warning(
-                    f"YouTube auth/403 block on {vid} seg {seg_i+1} ({last_label}): {err_summary}"
-                )
-            else:
-                logger.warning(
-                    f"Failed downloading {vid} seg {seg_i+1} ({last_label}): {err_summary}"
+                    f"YouTube {'auth/403' if is_auth else 'download'} fail on {vid} seg {seg_i+1} ({label}): "
+                    f"{_summarize_ytdlp_error(err_txt)}"
                 )
             if not paths:
                 break  # Skip rest of segments if first segment fails across all strategies
