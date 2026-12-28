@@ -1,0 +1,94 @@
+2026-12-27 00:14:53,856 [AimAssist.Main] INFO: Free Fire Aim Assist initialized
+2026-12-27 00:14:53,857 [AimAssist.Main] INFO: Screen: 1237x696
+2026-12-27 00:14:53,857 [AimAssist.Main] INFO: Head Detection Zone: y=104-487
+2026-12-27 00:14:53,857 [AimAssist.Main] INFO: Starting Free Fire Aim Assist...
+2026-12-27 00:14:53,858 [AimAssist.Main] INFO: Press CTRL+Shift+Q to quit
+2026-12-27 00:14:53,858 [AimAssist.Main] INFO: Press CTRL+Shift+A to toggle aim assist
+2026-12-27 00:14:53,858 [AimAssist.Main] INFO: Press CTRL+Shift+P to pause
+2026-12-27 00:14:54,082 [AimAssist.Keyboard] INFO: Keyboard shortcuts registered
+2026-12-27 00:14:54,082 [AimAssist.Keyboard] INFO:   CTRL+Shift+Q - Quit
+2026-12-27 00:14:54,082 [AimAssist.Keyboard] INFO:   CTRL+Shift+A - Toggle Aim Assist
+2026-12-27 00:14:54,101 [AimAssist.Keyboard] INFO:   CTRL+Shift+P - Pause/Resume
+2026-12-27 00:16:43,547 [AimAssist.Main] INFO: Aim assist activated
+2026-12-27 00:17:38,782 [AimAssist.Main] INFO: Aim assist stopped by user
+2026-12-27 00:17:38,783 [AimAssist.ScreenCapture] INFO: Screen capture released
+2026-12-27 00:17:38,787 [AimAssist.Main] INFO: Aim assist stopped
+2026-12-27 00:20:17,740 [AimAssist.Main] INFO: Free Fire Aim Assist initialized
+2026-12-27 00:20:17,740 [AimAssist.Main] INFO: Screen: 1280x720
+2026-12-27 00:20:17,740 [AimAssist.Main] INFO: Head Detection Zone: y=108-503
+2026-12-27 00:20:17,742 [AimAssist.ScreenCapture] INFO: Screen capture released
+2026-12-27 00:20:17,742 [AimAssist.Main] INFO: Aim assist stopped
+2026-12-27 00:22:00,681 [AimAssist.Main] INFO: Free Fire Aim Assist initialized
+2026-12-27 00:22:00,682 [AimAssist.Main] INFO: Screen: 1280x720
+2026-12-27 00:22:00,682 [AimAssist.Main] INFO: Target FPS: 144 (MSI max=240, Display=144Hz)
+2026-12-27 00:22:00,682 [AimAssist.Main] INFO: Head Detection Zone: y=108-503
+2026-12-27 00:22:00,682 [AimAssist.ScreenCapture] INFO: Screen capture released
+2026-12-27 00:22:00,682 [AimAssist.Main] INFO: Aim assist stopped
+2026-12-27 00:22:00,761 [AimAssist.HeadDetector] INFO: Head detection model loaded from C:\Users\Salvin\Desktop\New folder\FF_AimAssist\models/head_detector.pth
+2026-12-27 00:22:00,762 [AimAssist.Main] INFO: Free Fire Aim Assist initialized
+2026-12-27 00:22:00,762 [AimAssist.Main] INFO: Screen: 1280x720
+2026-12-27 00:22:00,762 [AimAssist.Main] INFO: Target FPS: 90 (MSI max=240, Display=144Hz)
+2026-12-27 00:22:00,762 [AimAssist.Main] INFO: Head Detection Zone: y=108-503
+2026-12-27 00:22:00,762 [AimAssist.ScreenCapture] INFO: Screen capture released
+2026-12-27 00:22:00,762 [AimAssist.Main] INFO: Aim assist stopped
+2026-12-27 00:22:42,719 [AimAssist.Main] INFO: Free Fire Aim Assist initialized
+2026-12-27 00:22:42,719 [AimAssist.Main] INFO: Screen: 1237x696
+2026-12-27 00:22:42,719 [AimAssist.Main] INFO: Target FPS: 144 (MSI max=240, Display=144Hz)
+2026-12-27 00:22:42,719 [AimAssist.Main] INFO: Head Detection Zone: y=104-487
+2026-12-27 00:22:42,720 [AimAssist.Main] INFO: Starting Free Fire Aim Assist...
+2026-12-27 00:22:42,720 [AimAssist.Main] INFO: Press CTRL+Shift+Q to quit
+2026-12-27 00:22:42,720 [AimAssist.Main] INFO: Press CTRL+Shift+A to toggle aim assist
+2026-12-27 00:22:42,720 [AimAssist.Main] INFO: Press CTRL+Shift+P to pause
+2026-12-27 00:22:42,968 [AimAssist.Keyboard] INFO: Keyboard shortcuts registered
+2026-12-27 00:22:42,968 [AimAssist.Keyboard] INFO:   CTRL+Shift+Q - Quit
+2026-12-27 00:22:42,968 [AimAssist.Keyboard] INFO:   CTRL+Shift+A - Toggle Aim Assist
+2026-12-27 00:22:42,969 [AimAssist.Keyboard] INFO:   CTRL+Shift+P - Pause/Resume
+2026-12-27 00:22:43,017 [AimAssist.HeadDetector] INFO: Hybrid YOLOv8n + CNN head detector enabled
+2026-12-27 00:24:09,275 [AimAssist.Main] INFO: Aim assist deactivated
+2026-12-27 00:24:09,276 [AimAssist.LLMController] INFO: LLM decision engine reset
+2026-12-27 00:24:09,276 [AimAssist.HumanMouse] INFO: Human mouse controller reset
+2026-12-27 00:24:09,276 [AimAssist.AntiDetection] INFO: Anti-detection layer reset
+2026-12-27 00:24:09,526 [AimAssist.Main] INFO: Aim assist activated
+2026-12-27 00:24:09,559 [AimAssist.Main] INFO: Aim assist deactivated
+2026-12-27 00:24:09,559 [AimAssist.LLMController] INFO: LLM decision engine reset
+2026-12-27 00:24:09,560 [AimAssist.HumanMouse] INFO: Human mouse controller reset
+2026-12-27 00:24:09,560 [AimAssist.AntiDetection] INFO: Anti-detection layer reset
+2026-12-27 00:24:09,591 [AimAssist.Main] INFO: Aim assist activated
+2026-12-27 00:24:14,037 [AimAssist.ScreenCapture] INFO: Locked onto HD-Player screen: 1237x696 at (610, 377)
+2026-12-27 00:26:55,133 [AimAssist.Main] INFO: Aim assist stopped by user
+2026-12-27 00:26:55,133 [AimAssist.ScreenCapture] INFO: Screen capture released
+2026-12-27 00:26:55,137 [AimAssist.Main] INFO: Aim assist stopped
+2026-12-27 00:27:37,560 [AimAssist.Main] INFO: Free Fire Aim Assist initialized
+2026-12-27 00:27:37,561 [AimAssist.Main] INFO: Screen: 1280x720
+2026-12-27 00:27:37,561 [AimAssist.Main] INFO: Target FPS: 144 (MSI max=240, Display=144Hz)
+2026-12-27 00:27:37,561 [AimAssist.Main] INFO: Head Detection Zone: y=108-503
+2026-12-27 00:27:37,561 [AimAssist.Main] INFO: Aim assist activated
+2026-12-27 00:27:37,561 [AimAssist.ScreenCapture] INFO: Screen capture released
+2026-12-27 00:27:37,561 [AimAssist.Main] INFO: Aim assist stopped
+2026-12-27 00:29:12,326 [AimAssist.Main] INFO: Free Fire Aim Assist initialized
+2026-12-27 00:29:12,326 [AimAssist.Main] INFO: Screen: 1280x720
+2026-12-27 00:29:12,326 [AimAssist.Main] INFO: Target FPS: 144 (MSI max=240, Display=144Hz)
+2026-12-27 00:29:12,326 [AimAssist.Main] INFO: Head Detection Zone: y=108-503
+2026-12-27 00:29:12,327 [AimAssist.ScreenCapture] INFO: Screen capture released
+2026-12-27 00:29:12,327 [AimAssist.Main] INFO: Aim assist stopped
+2026-12-27 12:03:00,891 [AimAssist.Main] INFO: Free Fire Aim Assist initialized
+2026-12-27 12:03:00,892 [AimAssist.Main] INFO: Screen: 1237x696
+2026-12-27 12:03:00,892 [AimAssist.Main] INFO: Target FPS: 144 (MSI max=240, Display=144Hz)
+2026-12-27 12:03:00,892 [AimAssist.Main] INFO: Head Detection Zone: y=104-487
+2026-12-27 12:03:00,893 [AimAssist.Main] INFO: Starting Free Fire Aim Assist...
+2026-12-27 12:03:00,893 [AimAssist.Main] INFO: Press CTRL+Shift+Q to quit
+2026-12-27 12:03:00,893 [AimAssist.Main] INFO: Press CTRL+Shift+A to toggle aim assist
+2026-12-27 12:03:00,893 [AimAssist.Main] INFO: Press CTRL+Shift+P to pause
+2026-12-27 12:03:01,085 [AimAssist.Keyboard] INFO: Keyboard shortcuts registered
+2026-12-27 12:03:01,086 [AimAssist.Keyboard] INFO:   CTRL+Shift+Q - Quit
+2026-12-27 12:03:01,086 [AimAssist.Keyboard] INFO:   CTRL+Shift+A - Toggle Aim Assist
+2026-12-27 12:03:01,086 [AimAssist.Keyboard] INFO:   CTRL+Shift+P - Pause/Resume
+2026-12-27 12:03:01,379 [AimAssist.HeadDetector] INFO: Hybrid YOLOv8n + CNN head detector enabled
+2026-12-27 12:03:54,214 [AimAssist.Main] INFO: Aim assist paused
+2026-12-27 12:04:21,358 [AimAssist.Main] INFO: Aim assist resumed
+2026-12-27 12:04:21,408 [AimAssist.ScreenCapture] INFO: Locked onto HD-Player screen: 1920x1080 at (0, 0)
+2026-12-27 12:14:04,209 [AimAssist.ScreenCapture] INFO: Locked onto HD-Player screen: 1226x690 at (610, 377)
+2026-12-27 12:14:11,334 [AimAssist.Main] INFO: Aim assist paused
+2026-12-27 12:14:17,718 [AimAssist.Keyboard] INFO: Quit shortcut pressed
+2026-12-27 12:14:17,718 [AimAssist.ScreenCapture] INFO: Screen capture released
+2026-12-27 12:14:17,774 [AimAssist.ScreenCapture] INFO: Screen capture released

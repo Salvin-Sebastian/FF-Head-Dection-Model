@@ -1,0 +1,562 @@
+"""
+Automated YouTube Free Fire MAX PC Gameplay Harvester & Trainer
+================================================================
+Searches YouTube for unedited 16:9 Free Fire MAX PC/emulator gameplay videos,
+downloads focused 720p combat segments, extracts diverse frames, auto-labels
+enemy heads + hard negatives (self-character head, enemy chest, background props),
+merges with local live captures, and fine-tunes HeadDetectorCNN with a strict
+validation gate.
+
+Usage:
+    python youtube_train.py                       # One harvest + train cycle (default 3 videos)
+    python youtube_train.py --max-videos 5        # Harvest up to 5 new videos
+    python youtube_train.py --loop --interval-min 60  # Unattended continuous training while PC is on
+"""
+import argparse
+import json
+import logging
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+import cv2
+import numpy as np
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from config import FreeFireSpecific, HeadDetection
+from head_detector import HeadDetectorCNN, HeadDetectionEngine, is_self_character
+from train_model import FreeFireHeadDataset, HeadDetectionTrainer
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
+)
+logger = logging.getLogger("AimAssist.YouTubeTrain")
+
+_SKIP_TITLE_KEYWORDS = (
+    "how to",
+    "install",
+    "download",
+    "sensitivity",
+    "settings",
+    "panel",
+    "regedit",
+    "hack",
+    "cheat",
+    "script",
+    "shorts",
+    "#shorts",
+    "montage",
+    "velocity",
+    "status",
+    "edit",
+)
+
+DEFAULT_QUERIES = [
+    "free fire max pc gameplay bluestacks no commentary",
+    "free fire max clash squad pc gameplay bluestacks",
+    "free fire lone wolf pc gameplay no commentary",
+]
+
+
+def _clean_title(title: str) -> str:
+    return (title or "").encode("ascii", "ignore").decode("ascii").strip()
+
+
+def _is_clean_pc_gameplay(entry: dict) -> bool:
+    title = (entry.get("title") or "").lower()
+    dur = entry.get("duration") or 0
+    if dur < 120 or dur > 2400:
+        return False
+    if any(bad in title for bad in _SKIP_TITLE_KEYWORDS):
+        return False
+    return True
+
+
+def search_gameplay_videos(queries: list, max_candidates: int = 12) -> list:
+    """Search YouTube via yt-dlp without downloading and return clean PC gameplay entries."""
+    import yt_dlp
+
+    found = []
+    seen_ids = set()
+    opts = {"quiet": True, "extract_flat": True, "skip_download": True}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        for query in queries:
+            try:
+                info = ydl.extract_info(f"ytsearch{max_candidates}:{query}", download=False)
+            except Exception as e:
+                logger.warning(f"YouTube search failed for '{query}': {e}")
+                continue
+            for entry in info.get("entries", []) or []:
+                vid = entry.get("id")
+                if not vid or vid in seen_ids:
+                    continue
+                if _is_clean_pc_gameplay(entry):
+                    seen_ids.add(vid)
+                    found.append({
+                        "id": vid,
+                        "url": entry.get("url") or f"https://www.youtube.com/watch?v={vid}",
+                        "title": _clean_title(entry.get("title", "")),
+                        "duration": int(entry.get("duration") or 0),
+                    })
+    return found
+
+
+def download_gameplay_segment(video: dict, out_dir: str, clip_seconds: int = 90) -> str:
+    """Download a 720p landscape combat slice from a YouTube video."""
+    vid = video["id"]
+    dur = max(120, int(video.get("duration", 180)))
+    start_s = min(45, max(15, dur // 6))
+    end_s = min(dur - 10, start_s + clip_seconds)
+    section = f"*{start_s}-{end_s}"
+
+    out_path = os.path.join(out_dir, f"yt_{vid}.mp4")
+    if os.path.exists(out_path) and os.path.getsize(out_path) > 100_000:
+        return out_path
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "yt_dlp",
+        "--no-playlist",
+        "--download-sections",
+        section,
+        "-f",
+        "bestvideo[height=720][ext=mp4]/best[height<=720][ext=mp4]/best[height<=720]",
+        "-o",
+        out_path,
+        video["url"],
+    ]
+    logger.info(f"Downloading {vid} ({section}): {video['title'][:65]}")
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    if res.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 100_000:
+        return out_path
+
+    # Clean partial download on failure
+    for p in (out_path, out_path + ".part"):
+        if os.path.exists(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    logger.warning(f"Failed downloading {vid}: {(res.stderr or res.stdout)[-240:]}")
+    return ""
+
+
+def _extract_head_box(x1: float, y1: float, x2: float, y2: float, fw: int, fh: int):
+    bw, bh = x2 - x1, y2 - y1
+    if bw < 6 or bh < 14:
+        return None
+    head_ratio = max(0.13, min(0.22, FreeFireSpecific.HEADZONE_HEIGHT_RATIO))
+    bh_norm = bh / max(1, fh)
+    if bh_norm >= 0.25:
+        ratio = min(0.17, head_ratio + 0.02)
+    elif bh_norm >= 0.12:
+        ratio = min(0.155, head_ratio + 0.005)
+    else:
+        ratio = min(0.145, head_ratio)
+
+    hh = max(float(HeadDetection.MIN_HEAD_HEIGHT), bh * ratio)
+    hw = max(float(HeadDetection.MIN_HEAD_WIDTH), min(bw * 0.60, hh * 1.10))
+    cx = (x1 + x2) * 0.5
+    hx1 = max(0.0, cx - hw * 0.5)
+    hy1 = max(0.0, y1)
+    hx2 = min(float(fw), hx1 + hw)
+    hy2 = min(float(fh), hy1 + hh)
+    w, h = hx2 - hx1, hy2 - hy1
+    if w < HeadDetection.MIN_HEAD_WIDTH or h < HeadDetection.MIN_HEAD_HEIGHT:
+        return None
+    cy_norm = (hy1 + h * 0.5) / max(1, fh)
+    if cy_norm < 0.18 or cy_norm > 0.68:
+        return None
+    return [round(hx1 / fw, 4), round(hy1 / fh, 4), round(w / fw, 4), round(h / fh, 4)]
+
+
+def extract_and_annotate_video(
+    video_path: str,
+    vid: str,
+    yt_data_dir: str,
+    teacher,
+    max_frames_per_video: int = 50,
+    sample_every_s: float = 1.2,
+) -> tuple:
+    """
+    Sample 16:9 gameplay frames from video_path, auto-label enemy heads with YOLO640 +
+    is_self_character filter, and generate chest & self-head hard negatives.
+    """
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return [], 0
+
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    step = max(1, int(round(fps * sample_every_s)))
+    frames_dir = os.path.join(yt_data_dir, "frames")
+    os.makedirs(frames_dir, exist_ok=True)
+
+    new_anns = []
+    saved_frames = 0
+    prev_small = None
+    frame_idx = 0
+
+    while saved_frames < max_frames_per_video:
+        ok, bgr = cap.read()
+        if not ok:
+            break
+        if frame_idx % step != 0:
+            frame_idx += 1
+            continue
+        frame_idx += 1
+
+        fh, fw = bgr.shape[:2]
+        # Reject portrait/cropped clips or low-res streams
+        if fw < 960 or fh < 540 or fw <= fh:
+            break
+
+        small = cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), (160, 90))
+        if prev_small is not None and float(np.mean(cv2.absdiff(small, prev_small))) < 4.5:
+            continue
+        prev_small = small
+
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        self_boxes = []
+        enemies = []
+
+        # Pass 1: full frame
+        for r in teacher(rgb, imgsz=640, conf=0.34, iou=0.45, classes=[0], verbose=False):
+            if r.boxes is None:
+                continue
+            for b in r.boxes:
+                x1, y1, x2, y2 = b.xyxy[0].tolist()
+                conf = float(b.conf[0].item())
+                if is_self_character(x1, y1, x2, y2, fw, fh, clipped_bottom=False):
+                    self_boxes.append((x1, y1, x2, y2))
+                else:
+                    # Reject facecam corners cleanly (bottom-left/right big close-ups)
+                    xc_n, yc_n = (x1 + x2) * 0.5 / fw, (y1 + y2) * 0.5 / fh
+                    bh_n = (y2 - y1) / fh
+                    if bh_n > 0.35 and (xc_n < 0.22 or xc_n > 0.78) and yc_n > 0.60:
+                        continue
+                    enemies.append((x1, y1, x2, y2, conf))
+
+        # Pass 2: zoomed horizon crop for mid/long distance enemies
+        zx1, zy1, zx2, zy2 = int(fw * 0.22), int(fh * 0.22), int(fw * 0.82), int(fh * 0.70)
+        zh = zy2 - zy1
+        for r in teacher(rgb[zy1:zy2, zx1:zx2], imgsz=640, conf=0.32, iou=0.45, classes=[0], verbose=False):
+            if r.boxes is None:
+                continue
+            for b in r.boxes:
+                bx1, by1, bx2, by2 = b.xyxy[0].tolist()
+                if bx1 <= 4 or by1 <= 4:
+                    continue
+                x1, y1, x2, y2 = zx1 + bx1, zy1 + by1, zx1 + bx2, zy1 + by2
+                conf = float(b.conf[0].item())
+                if is_self_character(x1, y1, x2, y2, fw, fh, clipped_bottom=(by2 >= zh - 6)):
+                    continue
+                pcx, pcy = (x1 + x2) * 0.5, (y1 + y2) * 0.5
+                if any(
+                    sx1 <= pcx <= sx2 and sy1 <= pcy <= sy2 and ((y2 - y1) >= (sy2 - sy1) * 0.40)
+                    for (sx1, sy1, sx2, sy2) in self_boxes
+                ):
+                    continue
+                if any(
+                    abs((ex1 + ex2) * 0.5 - pcx) < 25 and abs((ey1 + ey2) * 0.5 - pcy) < 25
+                    for (ex1, ey1, ex2, ey2, _) in enemies
+                ):
+                    continue
+                enemies.append((x1, y1, x2, y2, conf))
+
+        # Keep frames that contain at least one confirmed enemy or foreground self-character
+        if not enemies and not self_boxes:
+            continue
+
+        fname = f"yt_{vid}_{saved_frames:04d}.png"
+        fpath = os.path.join(frames_dir, fname)
+        cv2.imwrite(fpath, bgr)
+        rel_img = f"frames/{fname}"
+        saved_frames += 1
+
+        for (sx1, sy1, sx2, sy2) in self_boxes[:1]:
+            if ((sx1 + sx2) * 0.5 / fw) >= 0.20 and (sy2 / fh) >= 0.70:
+                shh = max(14.0, (sy2 - sy1) * 0.18)
+                shw = max(14.0, min((sx2 - sx1) * 0.55, shh * 1.1))
+                scx = (sx1 + sx2) * 0.5
+                new_anns.append({
+                    "image_path": rel_img,
+                    "bbox": [round((scx - shw * 0.5) / fw, 4), round(sy1 / fh, 4), round(shw / fw, 4), round(shh / fh, 4)],
+                    "label": 0,
+                    "source": "yt_hard_neg_self_head",
+                })
+
+        for (x1, y1, x2, y2, _) in enemies:
+            hb = _extract_head_box(x1, y1, x2, y2, fw, fh)
+            if hb is not None:
+                new_anns.append({
+                    "image_path": rel_img,
+                    "bbox": hb,
+                    "label": 1,
+                    "source": f"yt_teacher_{vid}",
+                })
+                new_anns.append({
+                    "image_path": rel_img,
+                    "bbox": [hb[0], round(min(0.95, hb[1] + hb[3] * 1.15), 4), hb[2], hb[3]],
+                    "label": 0,
+                    "source": "yt_hard_neg_chest",
+                })
+
+    cap.release()
+    return new_anns, saved_frames
+
+
+def _build_combined_samples(yt_dir: str, live_dir: str, max_live_frames: int = 120):
+    """Build frame-grouped train/val sample lists from YouTube + clean auto_live data."""
+    all_records = []  # (abs_img_path, bbox, label, group_key)
+
+    yt_ann = os.path.join(yt_dir, "annotations.json")
+    if os.path.exists(yt_ann):
+        with open(yt_ann, "r") as f:
+            for a in json.load(f):
+                p = os.path.join(yt_dir, a["image_path"])
+                if os.path.exists(p):
+                    all_records.append((p, a["bbox"], int(a["label"]), f"yt:{a['image_path']}"))
+
+    live_ann = os.path.join(live_dir, "annotations.json")
+    if os.path.exists(live_ann):
+        with open(live_ann, "r") as f:
+            live_list = json.load(f)
+        # Keep balanced/clean subset of live annotations (cap to avoid unbalanced live-only flood)
+        seen_live = set()
+        for a in live_list[-max_live_frames * 3:]:
+            p = os.path.join(live_dir, a["image_path"])
+            if os.path.exists(p):
+                key = (p, tuple(a["bbox"]), int(a["label"]))
+                if key not in seen_live:
+                    seen_live.add(key)
+                    all_records.append((p, a["bbox"], int(a["label"]), f"live:{a['image_path']}"))
+
+    if not all_records:
+        return [], []
+
+    groups = sorted({r[3] for r in all_records})
+    pos_groups = sorted({r[3] for r in all_records if r[2] == 1})
+    neg_groups = [g for g in groups if g not in pos_groups]
+
+    random.shuffle(pos_groups)
+    random.shuffle(neg_groups)
+    val_groups = set(pos_groups[:max(1, len(pos_groups) // 5)] + neg_groups[:max(1, len(neg_groups) // 5)])
+
+    train_samples, val_samples = [], []
+    for p, bbox, label, gkey in all_records:
+        target = val_samples if gkey in val_groups else train_samples
+        if label == 1:
+            mult = 3 if target is train_samples else 2
+            for _ in range(mult):
+                target.append({"image_path": p, "bbox": bbox, "label": 1, "mode": "jittered_head_crop"})
+            target.append({"image_path": p, "bbox": bbox, "label": 0, "mode": "background_crop"})
+        else:
+            target.append({"image_path": p, "bbox": bbox, "label": 0, "mode": "hard_negative_crop"})
+            if target is train_samples:
+                target.append({"image_path": p, "bbox": bbox, "label": 0, "mode": "background_crop"})
+
+    return train_samples, val_samples
+
+
+def run_youtube_training_cycle(
+    queries: list = None,
+    max_videos: int = 3,
+    clip_seconds: int = 90,
+    epochs: int = 30,
+    batch_size: int = 16,
+    save_path: str = "models/head_detector.pth",
+    yt_dir: str = "training_data/youtube",
+    live_dir: str = "training_data/auto_live",
+    keep_videos: bool = False,
+    min_val_acc: float = 0.80,
+    max_stored_frames: int = 240,
+) -> dict:
+    """Harvest new YouTube Free Fire PC gameplay videos and train HeadDetectorCNN."""
+    from ultralytics import YOLO
+
+    os.makedirs(yt_dir, exist_ok=True)
+    ann_path = os.path.join(yt_dir, "annotations.json")
+    proc_path = os.path.join(yt_dir, "processed_videos.json")
+
+    existing_anns = []
+    if os.path.exists(ann_path):
+        try:
+            with open(ann_path, "r") as f:
+                existing_anns = json.load(f)
+        except Exception:
+            existing_anns = []
+
+    processed_ids = set()
+    if os.path.exists(proc_path):
+        try:
+            with open(proc_path, "r") as f:
+                processed_ids = set(json.load(f))
+        except Exception:
+            processed_ids = set()
+
+    queries = queries or DEFAULT_QUERIES
+    candidates = search_gameplay_videos(queries, max_candidates=12)
+    new_candidates = [c for c in candidates if c["id"] not in processed_ids]
+
+    teacher = YOLO("yolov8n.pt")
+    tmp_dir = tempfile.mkdtemp(prefix="ff_yt_")
+    total_new_frames = 0
+    total_new_anns = 0
+    harvested_videos = 0
+
+    try:
+        for vid_info in new_candidates:
+            if harvested_videos >= max_videos:
+                break
+            vpath = download_gameplay_segment(vid_info, tmp_dir, clip_seconds=clip_seconds)
+            if not vpath:
+                processed_ids.add(vid_info["id"])
+                continue
+            new_anns, n_frames = extract_and_annotate_video(
+                vpath, vid_info["id"], yt_dir, teacher=teacher, max_frames_per_video=45
+            )
+            processed_ids.add(vid_info["id"])
+            existing_anns.extend(new_anns)
+            total_new_frames += n_frames
+            total_new_anns += len(new_anns)
+            harvested_videos += 1
+            logger.info(
+                f"Extracted {n_frames} frames ({sum(1 for a in new_anns if a['label']==1)} heads) from {vid_info['id']}"
+            )
+            if not keep_videos and os.path.exists(vpath):
+                try:
+                    os.remove(vpath)
+                except OSError:
+                    pass
+    finally:
+        if not keep_videos and os.path.exists(tmp_dir):
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    # Cap stored YouTube frames so unattended 24/7 cloud runs do not grow disk endlessly
+    frames_dir = os.path.join(yt_dir, "frames")
+    if max_stored_frames > 0 and os.path.exists(frames_dir):
+        all_yt = sorted(
+            [os.path.join(frames_dir, fn) for fn in os.listdir(frames_dir) if fn.endswith(".png")],
+            key=lambda p: os.path.getmtime(p),
+        )
+        if len(all_yt) > max_stored_frames:
+            to_drop = all_yt[:len(all_yt) - max_stored_frames]
+            drop_rel = {f"frames/{os.path.basename(p)}" for p in to_drop}
+            for p in to_drop:
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+            existing_anns = [a for a in existing_anns if a.get("image_path") not in drop_rel]
+            logger.info(f"Pruned {len(to_drop)} oldest YouTube frames (cap={max_stored_frames})")
+
+    with open(ann_path, "w") as f:
+        json.dump(existing_anns, f, indent=2)
+    with open(proc_path, "w") as f:
+        json.dump(sorted(processed_ids), f, indent=2)
+
+    train_samples, val_samples = _build_combined_samples(yt_dir, live_dir)
+    if len(train_samples) < 16 or len(val_samples) < 8:
+        logger.warning(f"Insufficient combined samples (train={len(train_samples)}, val={len(val_samples)})")
+        return {"new_frames": total_new_frames, "new_anns": total_new_anns, "trained": False}
+
+    train_ds = FreeFireHeadDataset(yt_dir, augment=True, samples=train_samples)
+    val_ds = FreeFireHeadDataset(yt_dir, augment=False, samples=val_samples)
+    # Increase cache cap so combined YouTube + local frames stay cached in RAM
+    train_ds._max_cached_images = 400
+    val_ds._max_cached_images = 200
+
+    model = HeadDetectorCNN()
+    if os.path.exists(save_path):
+        try:
+            model.load_state_dict(torch.load(save_path, map_location="cpu", weights_only=True))
+            logger.info(f"Fine-tuning from existing weights: {save_path}")
+        except Exception:
+            pass
+
+    tmp_save = save_path + ".candidate.pth"
+    trainer = HeadDetectionTrainer(model, device="cpu", learning_rate=0.0007)
+    trainer.train(train_ds, val_dataset=val_ds, epochs=epochs, batch_size=batch_size, save_path=tmp_save)
+
+    # Evaluate final best candidate accuracy on unseen validation set
+    if os.path.exists(tmp_save):
+        model.load_state_dict(torch.load(tmp_save, map_location="cpu", weights_only=True))
+    model.eval()
+    val_loader = torch.utils.data.DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0)
+    corr, tot = 0, 0
+    with torch.no_grad():
+        for vp, _, vl in val_loader:
+            logits = model(vp)[:, 4]
+            preds = (torch.sigmoid(logits) >= 0.5).float()
+            corr += (preds == vl).sum().item()
+            tot += vl.size(0)
+    val_acc = corr / max(1, tot)
+
+    deployed = False
+    if val_acc >= min_val_acc:
+        os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
+        shutil.move(tmp_save, save_path)
+        deployed = True
+        trainer.plot_loss("logs/training_loss.png")
+        logger.info(f"Deployed updated model -> {save_path} (Val Acc: {val_acc:.2%}, Best Loss: {trainer.best_loss:.4f})")
+    else:
+        if os.path.exists(tmp_save):
+            os.remove(tmp_save)
+        logger.warning(f"Kept existing model; candidate Val Acc {val_acc:.2%} < {min_val_acc:.0%}")
+
+    return {
+        "new_videos": harvested_videos,
+        "new_frames": total_new_frames,
+        "new_anns": total_new_anns,
+        "train_samples": len(train_samples),
+        "val_samples": len(val_samples),
+        "best_val_loss": float(trainer.best_loss),
+        "val_acc": float(val_acc),
+        "deployed": deployed,
+        "trained": True,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Harvest YouTube Free Fire MAX PC gameplay and train HeadDetectorCNN")
+    parser.add_argument("--query", type=str, action="append", help="Custom YouTube search query (can repeat)")
+    parser.add_argument("--max-videos", type=int, default=3, help="New YouTube videos per cycle")
+    parser.add_argument("--clip-seconds", type=int, default=90, help="Seconds per YouTube video clip")
+    parser.add_argument("--epochs", type=int, default=25, help="Training epochs per cycle")
+    parser.add_argument("--batch-size", type=int, default=16, help="Training batch size")
+    parser.add_argument("--max-stored-frames", type=int, default=240, help="Max rolling YouTube frames kept on disk")
+    parser.add_argument("--save-path", type=str, default="models/head_detector.pth", help="Target model weights path")
+    parser.add_argument("--keep-videos", action="store_true", help="Keep downloaded temporary mp4 clips")
+    parser.add_argument("--loop", action="store_true", help="Run continuously while machine is powered on")
+    parser.add_argument("--interval-min", type=int, default=60, help="Minutes to wait between cycles in --loop mode")
+    args = parser.parse_args()
+
+    while True:
+        res = run_youtube_training_cycle(
+            queries=args.query or DEFAULT_QUERIES,
+            max_videos=args.max_videos,
+            clip_seconds=args.clip_seconds,
+            epochs=args.epochs,
+            batch_size=args.batch_size,
+            save_path=args.save_path,
+            keep_videos=args.keep_videos,
+            max_stored_frames=args.max_stored_frames,
+        )
+        logger.info(f"YouTube training cycle summary: {res}")
+        if not args.loop:
+            break
+        logger.info(f"Sleeping {args.interval_min} min before next YouTube training cycle (PC must remain on)...")
+        time.sleep(max(60, args.interval_min * 60))
+
+
+if __name__ == "__main__":
+    main()
