@@ -172,10 +172,12 @@ def download_gameplay_segments(
         status_out["auth_blocked"] = False
 
     attempts = _build_ytdlp_download_attempts(cookies_file)
+    bin_dir = os.path.dirname(os.path.abspath(sys.executable))
     js_args = []
     for rt in ("deno", "node"):
-        if shutil.which(rt):
-            js_args.extend(["--js-runtimes", rt])
+        rt_path = shutil.which(rt) or shutil.which(rt, path=bin_dir)
+        if rt_path:
+            js_args.extend(["--js-runtimes", f"{rt}:{rt_path}"])
 
     paths = []
     for seg_i, frac in enumerate(fractions[:max(1, segments_per_video)]):
@@ -596,9 +598,10 @@ def run_youtube_training_cycle(
                 cookies_file=cookies_file,
                 status_out=dl_status,
             )
+            if dl_status.get("auth_blocked"):
+                auth_blocked = True
             if not vpaths:
                 if dl_status.get("auth_blocked"):
-                    auth_blocked = True
                     consecutive_auth_blocks += 1
                     if consecutive_auth_blocks >= 2:
                         logger.error(

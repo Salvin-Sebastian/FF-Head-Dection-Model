@@ -12,9 +12,9 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_DIR"
 
-echo "=== Installing system dependencies (ffmpeg, python3-venv) ==="
+echo "=== Installing system dependencies (ffmpeg, python3-venv, nodejs) ==="
 sudo apt-get update
-sudo apt-get install -y ffmpeg python3-venv git
+sudo apt-get install -y ffmpeg python3-venv git nodejs
 
 echo "=== Creating virtual environment & installing headless training deps ==="
 python3 -m venv "$REPO_DIR/.venv"
@@ -35,6 +35,7 @@ Wants=network-online.target
 Type=simple
 User=$CURRENT_USER
 WorkingDirectory=$REPO_DIR
+Environment="PATH=$REPO_DIR/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ExecStart=$REPO_DIR/.venv/bin/python -u $REPO_DIR/youtube_train.py --loop --max-videos 4 --clip-seconds 60 --segments-per-video 3 --epochs 20 --interval-min 60 --max-stored-frames 260
 Restart=always
 RestartSec=30
