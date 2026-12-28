@@ -63,6 +63,9 @@ while true; do
     git pull --rebase origin main || true
     git push origin main || true
   fi
-  echo "Sleeping 2 hours before next harvest..."
-  sleep 7200
+  echo "Sleeping 2 hours (wall-clock check) before next harvest..."
+  NEXT_RUN=$(( $(date +%s) + 7200 ))
+  while [ "$(date +%s)" -lt "$NEXT_RUN" ]; do
+    sleep 60 || true
+  done
 done
