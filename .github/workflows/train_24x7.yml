@@ -2,11 +2,24 @@
 name: Cloud 24x7 YouTube Model Training
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - "training_data/**"
   schedule:
     # Public repo has unlimited free GitHub Actions minutes: run every 2 hours 24/7
     - cron: "0 */2 * * *"
   workflow_dispatch:
     inputs:
+      train_mode:
+        description: "Training mode (harvest_or_fallback, train_existing_only, or harvest_and_train)"
+        type: choice
+        required: false
+        default: "harvest_or_fallback"
+        options:
+          - harvest_or_fallback
+          - train_existing_only
+          - harvest_and_train
       max_videos:
         description: "Number of new YouTube gameplay clips per run"
         required: false
@@ -14,7 +27,7 @@ on:
       epochs:
         description: "Training epochs per run"
         required: false
-        default: "22"
+        default: "28"
 
 permissions:
   contents: write
@@ -25,6 +38,7 @@ concurrency:
 
 jobs:
   train:
+    if: github.event_name != 'push' || github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
@@ -40,20 +54,25 @@ jobs:
           cache-dependency-path: "requirements-train.txt"
 
       - name: Set up Deno (YouTube JS challenge runtime)
+        if: github.event_name != 'push' && github.event.inputs.train_mode != 'train_existing_only'
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
       - name: Install ffmpeg
+        if: github.event_name != 'push' && github.event.inputs.train_mode != 'train_existing_only'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - name: Install headless training dependencies
         run: |
           python -m pip install --upgrade pip
           pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-train.txt
-          pip install --upgrade "yt-dlp[default]" bgutil-ytdlp-pot-provider
+          if [ "${{ github.event_name }}" != "push" ] && [ "${{ github.event.inputs.train_mode }}" != "train_existing_only" ]; then
+            pip install --upgrade "yt-dlp[default]" bgutil-ytdlp-pot-provider
+          fi
 
       - name: Start YouTube PO Token provider (bgutil)
+        if: github.event_name != 'push' && github.event.inputs.train_mode != 'train_existing_only'
         run: |
           (docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:2.0.2 || \
            docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 ghcr.io/jim60105/bgutil-pot:latest || true)
@@ -74,10 +93,18 @@ jobs:
 
       - name: Harvest YouTube gameplay & fine-tune HeadDetectorCNN
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          TRAIN_MODE: ${{ github.event.inputs.train_mode || 'harvest_and_train' }}
           MAX_VIDEOS: ${{ github.event.inputs.max_videos || '8' }}
-          EPOCHS: ${{ github.event.inputs.epochs || '22' }}
+          EPOCHS: ${{ github.event.inputs.epochs || '28' }}
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
         run: |
+          if [ "$EVENT_NAME" = "push" ] || [ "$TRAIN_MODE" = "train_existing_only" ]; then
+            echo "Running offline cloud training on committed training_data/ (--skip-download)."
+            python youtube_train.py --skip-download --epochs "$EPOCHS" --max-stored-frames 480
+            exit 0
+          fi
+
           COOKIE_ARGS=""
           COOKIE_FILE="$RUNNER_TEMP/yt_cookies.txt"
           trap 'rm -f "$COOKIE_FILE"' EXIT
@@ -89,7 +116,12 @@ jobs:
           else
             echo "WARNING: YT_COOKIES repository secret is empty or unset."
           fi
-          python youtube_train.py $COOKIE_ARGS --require-new-videos --fail-on-auth-block --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 480
+
+          if [ "$TRAIN_MODE" = "harvest_or_fallback" ]; then
+            python youtube_train.py $COOKIE_ARGS --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 480
+          else
+            python youtube_train.py $COOKIE_ARGS --require-new-videos --fail-on-auth-block --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 480
+          fi
 
       - name: Commit updated model & logs
         run: |

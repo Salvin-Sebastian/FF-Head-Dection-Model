@@ -537,10 +537,10 @@ def run_youtube_training_cycle(
     max_stored_frames: int = 320,
     cookies_file: str = None,
     require_new_videos: bool = False,
+    skip_download: bool = False,
+    device: str = "auto",
 ) -> dict:
-    """Harvest new YouTube Free Fire PC gameplay videos and train HeadDetectorCNN."""
-    from ultralytics import YOLO
-
+    """Harvest new YouTube Free Fire PC gameplay videos (unless skip_download=True) and train HeadDetectorCNN."""
     os.makedirs(yt_dir, exist_ok=True)
     ann_path = os.path.join(yt_dir, "annotations.json")
     proc_path = os.path.join(yt_dir, "processed_videos.json")
@@ -567,75 +567,79 @@ def run_youtube_training_cycle(
     frames_dir = os.path.join(yt_dir, "frames")
     processed_ids |= _collect_harvested_video_ids(existing_anns)
 
-    queries = queries or DEFAULT_QUERIES
-    candidates = search_gameplay_videos(queries, max_candidates=12, cookies_file=cookies_file)
-    # Prefer long full-map BR Ranked / CS Ranked matches first
-    candidates.sort(key=lambda c: c.get("duration", 0), reverse=True)
-    new_candidates = [c for c in candidates if c["id"] not in processed_ids]
-
-    teacher = YOLO("yolov8n.pt")
-    tmp_dir = tempfile.mkdtemp(prefix="ff_yt_")
     total_new_frames = 0
     total_new_anns = 0
     harvested_videos = 0
-    consecutive_auth_blocks = 0
     auth_blocked = False
 
-    try:
-        for vid_info in new_candidates:
-            if harvested_videos >= max_videos:
-                break
-            dl_status = {}
-            vpaths = download_gameplay_segments(
-                vid_info,
-                tmp_dir,
-                clip_seconds=clip_seconds,
-                segments_per_video=segments_per_video,
-                cookies_file=cookies_file,
-                status_out=dl_status,
-            )
-            if dl_status.get("auth_blocked"):
-                auth_blocked = True
-            if not vpaths:
-                if dl_status.get("auth_blocked"):
-                    consecutive_auth_blocks += 1
-                    if consecutive_auth_blocks >= 2:
-                        logger.error(
-                            "Stopping downloads early: YouTube is gating this IP with a bot/cookies check. "
-                            "Add a YT_COOKIES secret in GitHub Actions or run youtube_train.py locally."
-                        )
-                        break
-                continue
-            consecutive_auth_blocks = 0
-            vid_frames = 0
-            vid_heads = 0
-            for seg_i, vpath in enumerate(vpaths):
-                new_anns, n_frames = extract_and_annotate_video(
-                    vpath, vid_info["id"], yt_dir, teacher=teacher,
-                    max_frames_per_video=30, seg_tag=f"s{seg_i}_",
+    if not skip_download:
+        from ultralytics import YOLO
+
+        queries = queries or DEFAULT_QUERIES
+        candidates = search_gameplay_videos(queries, max_candidates=12, cookies_file=cookies_file)
+        # Prefer long full-map BR Ranked / CS Ranked matches first
+        candidates.sort(key=lambda c: c.get("duration", 0), reverse=True)
+        new_candidates = [c for c in candidates if c["id"] not in processed_ids]
+
+        teacher = YOLO("yolov8n.pt")
+        tmp_dir = tempfile.mkdtemp(prefix="ff_yt_")
+        consecutive_auth_blocks = 0
+
+        try:
+            for vid_info in new_candidates:
+                if harvested_videos >= max_videos:
+                    break
+                dl_status = {}
+                vpaths = download_gameplay_segments(
+                    vid_info,
+                    tmp_dir,
+                    clip_seconds=clip_seconds,
+                    segments_per_video=segments_per_video,
+                    cookies_file=cookies_file,
+                    status_out=dl_status,
                 )
-                # Idempotent annotation update: replace any prior records for the same image_path
-                new_paths = {a.get("image_path") for a in new_anns}
-                if new_paths:
-                    existing_anns = [a for a in existing_anns if a.get("image_path") not in new_paths]
-                existing_anns.extend(new_anns)
-                vid_frames += n_frames
-                vid_heads += sum(1 for a in new_anns if a["label"] == 1)
-                total_new_frames += n_frames
-                total_new_anns += len(new_anns)
-                if not keep_videos and os.path.exists(vpath):
-                    try:
-                        os.remove(vpath)
-                    except OSError:
-                        pass
-            processed_ids.add(vid_info["id"])
-            harvested_videos += 1
-            logger.info(
-                f"Extracted {vid_frames} Battle-World frames ({vid_heads} heads) from {vid_info['id']} ({vid_info['duration']}s)"
-            )
-    finally:
-        if not keep_videos and os.path.exists(tmp_dir):
-            shutil.rmtree(tmp_dir, ignore_errors=True)
+                if dl_status.get("auth_blocked"):
+                    auth_blocked = True
+                if not vpaths:
+                    if dl_status.get("auth_blocked"):
+                        consecutive_auth_blocks += 1
+                        if consecutive_auth_blocks >= 2:
+                            logger.error(
+                                "Stopping downloads early: YouTube is gating this IP with a bot/cookies check. "
+                                "Add a YT_COOKIES secret in GitHub Actions or run youtube_train.py locally."
+                            )
+                            break
+                    continue
+                consecutive_auth_blocks = 0
+                vid_frames = 0
+                vid_heads = 0
+                for seg_i, vpath in enumerate(vpaths):
+                    new_anns, n_frames = extract_and_annotate_video(
+                        vpath, vid_info["id"], yt_dir, teacher=teacher,
+                        max_frames_per_video=30, seg_tag=f"s{seg_i}_",
+                    )
+                    # Idempotent annotation update: replace any prior records for the same image_path
+                    new_paths = {a.get("image_path") for a in new_anns}
+                    if new_paths:
+                        existing_anns = [a for a in existing_anns if a.get("image_path") not in new_paths]
+                    existing_anns.extend(new_anns)
+                    vid_frames += n_frames
+                    vid_heads += sum(1 for a in new_anns if a["label"] == 1)
+                    total_new_frames += n_frames
+                    total_new_anns += len(new_anns)
+                    if not keep_videos and os.path.exists(vpath):
+                        try:
+                            os.remove(vpath)
+                        except OSError:
+                            pass
+                processed_ids.add(vid_info["id"])
+                harvested_videos += 1
+                logger.info(
+                    f"Extracted {vid_frames} Battle-World frames ({vid_heads} heads) from {vid_info['id']} ({vid_info['duration']}s)"
+                )
+        finally:
+            if not keep_videos and os.path.exists(tmp_dir):
+                shutil.rmtree(tmp_dir, ignore_errors=True)
 
     # Cap stored YouTube frames so unattended 24/7 cloud runs do not grow disk endlessly
     pruned = False
@@ -656,7 +660,7 @@ def run_youtube_training_cycle(
             pruned = True
             logger.info(f"Pruned {len(to_drop)} oldest YouTube frames (cap={max_stored_frames})")
 
-    if require_new_videos and harvested_videos == 0:
+    if not skip_download and require_new_videos and harvested_videos == 0:
         if pruned:
             existing_anns = _dedup_annotations(existing_anns)
             _write_json_atomic(ann_path, existing_anns)
@@ -673,9 +677,10 @@ def run_youtube_training_cycle(
             "auth_blocked": auth_blocked,
         }
 
-    existing_anns = _dedup_annotations(existing_anns)
-    _write_json_atomic(ann_path, existing_anns)
-    _write_json_atomic(proc_path, sorted(processed_ids))
+    if not skip_download or pruned:
+        existing_anns = _dedup_annotations(existing_anns)
+        _write_json_atomic(ann_path, existing_anns)
+        _write_json_atomic(proc_path, sorted(processed_ids))
 
     train_samples, val_samples = _build_combined_samples(yt_dir, live_dir)
     if len(train_samples) < 16 or len(val_samples) < 8:
@@ -702,18 +707,23 @@ def run_youtube_training_cycle(
         except Exception:
             pass
 
+    train_device = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
+    logger.info(f"Training HeadDetectorCNN on device={train_device} (train={len(train_samples)}, val={len(val_samples)}, epochs={epochs})")
+
     tmp_save = save_path + ".candidate.pth"
-    trainer = HeadDetectionTrainer(model, device="cpu", learning_rate=0.0007)
+    trainer = HeadDetectionTrainer(model, device=train_device, learning_rate=0.0007)
     trainer.train(train_ds, val_dataset=val_ds, epochs=epochs, batch_size=batch_size, save_path=tmp_save)
 
     # Evaluate final best candidate accuracy on unseen validation set
     if os.path.exists(tmp_save):
-        model.load_state_dict(torch.load(tmp_save, map_location="cpu", weights_only=True))
+        model.load_state_dict(torch.load(tmp_save, map_location=trainer.device, weights_only=True))
     model.eval()
     val_loader = torch.utils.data.DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0)
     corr, tot = 0, 0
     with torch.no_grad():
         for vp, _, vl in val_loader:
+            vp = vp.to(trainer.device)
+            vl = vl.to(trainer.device)
             logits = model(vp)[:, 4]
             preds = (torch.sigmoid(logits) >= 0.5).float()
             corr += (preds == vl).sum().item()
@@ -723,7 +733,10 @@ def run_youtube_training_cycle(
     deployed = False
     if val_acc >= min_val_acc:
         os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
-        shutil.move(tmp_save, save_path)
+        model.to("cpu")
+        torch.save(model.state_dict(), save_path)
+        if os.path.exists(tmp_save):
+            os.remove(tmp_save)
         deployed = True
         trainer.plot_loss("logs/training_loss.png")
         logger.info(f"Deployed updated model -> {save_path} (Val Acc: {val_acc:.2%}, Best Loss: {trainer.best_loss:.4f})")
@@ -756,7 +769,13 @@ def main():
     parser.add_argument("--batch-size", type=int, default=16, help="Training batch size")
     parser.add_argument("--max-stored-frames", type=int, default=320, help="Max rolling YouTube frames kept on disk")
     parser.add_argument("--save-path", type=str, default="models/head_detector.pth", help="Target model weights path")
+    parser.add_argument("--device", type=str, default="auto", choices=("auto", "cpu", "cuda"), help="Training device")
     parser.add_argument("--cookies", type=str, default=None, help="Path to Netscape cookies.txt for yt-dlp")
+    parser.add_argument(
+        "--skip-download",
+        action="store_true",
+        help="Skip YouTube search/download and train directly on committed training_data/ (ideal for Colab GPU or offline cloud training)",
+    )
     parser.add_argument(
         "--require-new-videos",
         action="store_true",
@@ -785,6 +804,8 @@ def main():
             max_stored_frames=args.max_stored_frames,
             cookies_file=args.cookies,
             require_new_videos=args.require_new_videos,
+            skip_download=args.skip_download,
+            device=args.device,
         )
         logger.info(f"YouTube training cycle summary: {res}")
         if args.fail_on_auth_block and res.get("auth_blocked") and res.get("new_videos", 0) == 0:

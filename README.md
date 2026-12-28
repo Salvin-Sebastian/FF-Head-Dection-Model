@@ -129,8 +129,10 @@ python youtube_train.py --cookies cookies.txt
 python train_model.py --data_dir ./training_data --epochs 100 --batch_size 32 --save_path models/head_detector.pth
 ```
 
-### Option D: 24/7 Automated Cloud Training
-- **GitHub Actions (`.github/workflows/train_24x7.yml`):** Runs on a `cron` schedule (or manual `workflow_dispatch`), trains `HeadDetectorCNN`, and commits updated weights back to `models/head_detector.pth`. Because YouTube often requires sign-in cookies from cloud datacenter IPs, add an encrypted repository secret named **`YT_COOKIES`** containing Netscape `cookies.txt` contents in **Repo -> Settings -> Secrets and variables -> Actions**.
+### Option D: Cloud & Offline Training (While Your Laptop Is OFF)
+- **Auto-Train After Local Harvest (`push` to `training_data/`):** Harvest new clips on your PC for a few minutes (`python youtube_train.py --cookies cookies.txt --epochs 1`), run `git push`, and turn off your laptop — [.github/workflows/train_24x7.yml](.github/workflows/train_24x7.yml) automatically trains `HeadDetectorCNN` offline (`--skip-download`) and commits updated `models/head_detector.pth`.
+- **GitHub Actions Manual Modes (`.github/workflows/train_24x7.yml`):** Supports `harvest_or_fallback` (tries YouTube harvest and falls back to deeper training on `training_data/` if YouTube gates cloud IPs), `train_existing_only`, and `harvest_and_train` (also runs on the 2-hour cron schedule when `YT_COOKIES` is set).
+- **Free Cloud GPU Notebook (`cloud/colab_train_gpu.ipynb`):** Open in Google Colab / Kaggle with a T4 GPU to train deeper epochs (`--skip-download --device auto`) on all committed `training_data/`.
 - **Linux Cloud VM / VPS (`cloud/setup_cloud_vm_24x7.sh`):** Sets up a `systemd` service (`ff-youtube-trainer.service`) to run `youtube_train.py --loop` continuously.
 - **Sync Latest Cloud Weights Locally:** Run `Sync_Cloud_Model.bat` or `git pull --rebase`.
 
@@ -142,6 +144,7 @@ FF-Head-Dection-Model/
 ├── .github/workflows/
 │   └── train_24x7.yml          # Scheduled GitHub Actions YouTube trainer
 ├── cloud/
+│   ├── colab_train_gpu.ipynb   # Google Colab / Kaggle free GPU training notebook
 │   └── setup_cloud_vm_24x7.sh  # Ubuntu/Debian 24/7 systemd trainer installer
 ├── models/
 │   ├── head_detector.pth       # Pre-trained CNN head detector weights
