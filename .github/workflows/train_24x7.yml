@@ -7,27 +7,32 @@ on:
     paths:
       - "training_data/**"
   schedule:
-    # Public repo has unlimited free GitHub Actions minutes: run every 2 hours 24/7
+    # Public repo has unlimited free GitHub Actions minutes: run brutal training every 2 hours 24/7
     - cron: "0 */2 * * *"
   workflow_dispatch:
     inputs:
       train_mode:
-        description: "Training mode (harvest_or_fallback, train_existing_only, or harvest_and_train)"
+        description: "Training mode (train_existing_only, harvest_or_fallback, or harvest_and_train)"
         type: choice
         required: false
-        default: "harvest_or_fallback"
+        default: "train_existing_only"
         options:
-          - harvest_or_fallback
           - train_existing_only
+          - harvest_or_fallback
           - harvest_and_train
       max_videos:
         description: "Number of new YouTube gameplay clips per run"
         required: false
-        default: "12"
+        default: "16"
       epochs:
-        description: "Training epochs per run"
+        description: "Training epochs per run (brutal mode default: 150)"
         required: false
-        default: "50"
+        default: "150"
+      brutal:
+        description: "Enable brutal 5x crop diversity + cosine annealing + strict non-regression gate"
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: write
@@ -40,7 +45,7 @@ jobs:
   train:
     if: github.event_name != 'push' || github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 55
+    timeout-minutes: 120
 
     steps:
       - name: Checkout repository
@@ -54,25 +59,25 @@ jobs:
           cache-dependency-path: "requirements-train.txt"
 
       - name: Set up Deno (YouTube JS challenge runtime)
-        if: github.event_name != 'push' && github.event.inputs.train_mode != 'train_existing_only'
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.train_mode != 'train_existing_only'
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
       - name: Install ffmpeg
-        if: github.event_name != 'push' && github.event.inputs.train_mode != 'train_existing_only'
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.train_mode != 'train_existing_only'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
       - name: Install headless training dependencies
         run: |
           python -m pip install --upgrade pip
           pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-train.txt
-          if [ "${{ github.event_name }}" != "push" ] && [ "${{ github.event.inputs.train_mode }}" != "train_existing_only" ]; then
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ github.event.inputs.train_mode }}" != "train_existing_only" ]; then
             pip install --upgrade "yt-dlp[default]" bgutil-ytdlp-pot-provider
           fi
 
       - name: Start YouTube PO Token provider (bgutil)
-        if: github.event_name != 'push' && github.event.inputs.train_mode != 'train_existing_only'
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.train_mode != 'train_existing_only'
         run: |
           (docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:2.0.2 || \
            docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 ghcr.io/jim60105/bgutil-pot:latest || true)
@@ -91,18 +96,32 @@ jobs:
             docker logs bgutil-provider || true
           fi
 
-      - name: Harvest YouTube gameplay & fine-tune HeadDetectorCNN
+      - name: Brutal Cloud Training of HeadDetectorCNN
         env:
           EVENT_NAME: ${{ github.event_name }}
-          TRAIN_MODE: ${{ github.event.inputs.train_mode || 'harvest_and_train' }}
-          MAX_VIDEOS: ${{ github.event.inputs.max_videos || '12' }}
-          EPOCHS: ${{ github.event.inputs.epochs || '50' }}
+          TRAIN_MODE: ${{ github.event.inputs.train_mode || 'train_existing_only' }}
+          MAX_VIDEOS: ${{ github.event.inputs.max_videos || '16' }}
+          EPOCHS: ${{ github.event.inputs.epochs || '150' }}
+          BRUTAL: ${{ github.event.inputs.brutal || 'true' }}
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
           YT_PROXY: ${{ secrets.YT_PROXY }}
+          OMP_NUM_THREADS: "4"
+          MKL_NUM_THREADS: "4"
         run: |
-          if [ "$EVENT_NAME" = "push" ] || [ "$TRAIN_MODE" = 'train_existing_only' ]; then
-            echo "Running offline cloud training on committed training_data/ (--skip-download)."
-            python youtube_train.py --skip-download --epochs "$EPOCHS" --max-stored-frames 700
+          BRUTAL_FLAG=""
+          if [ "$BRUTAL" = "true" ]; then
+            BRUTAL_FLAG="--brutal"
+          fi
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            echo "Phone harvest pushed -> running 120-epoch brutal fine-tune on updated dataset."
+            python youtube_train.py --skip-download $BRUTAL_FLAG --epochs 120 --batch-size 32 --max-stored-frames 1200
+            exit 0
+          fi
+
+          if [ "$TRAIN_MODE" = "train_existing_only" ] || { [ "$EVENT_NAME" = "schedule" ] && [ -z "$YT_PROXY" ]; }; then
+            echo "Running scheduled/manual brutal offline cloud training (${EPOCHS} epochs, batch=32, max-stored-frames=1200)."
+            python youtube_train.py --skip-download $BRUTAL_FLAG --epochs "$EPOCHS" --batch-size 32 --max-stored-frames 1200
             exit 0
           fi
 
@@ -125,12 +144,9 @@ jobs:
           fi
 
           if [ "$TRAIN_MODE" = "harvest_or_fallback" ]; then
-            python youtube_train.py $COOKIE_ARGS $PROXY_ARGS --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 700
-          elif [ "$EVENT_NAME" = "schedule" ] && [ -z "$YT_PROXY" ]; then
-            # On scheduled GitHub-hosted runs without YT_PROXY, skip cleanly if YouTube gates shared IPs
-            python youtube_train.py $COOKIE_ARGS --require-new-videos --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 700
+            python youtube_train.py $COOKIE_ARGS $PROXY_ARGS $BRUTAL_FLAG --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --batch-size 32 --max-stored-frames 1200
           else
-            python youtube_train.py $COOKIE_ARGS $PROXY_ARGS --require-new-videos --fail-on-auth-block --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 700
+            python youtube_train.py $COOKIE_ARGS $PROXY_ARGS $BRUTAL_FLAG --require-new-videos --fail-on-auth-block --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --batch-size 32 --max-stored-frames 1200
           fi
 
       - name: Commit updated model & logs
@@ -139,7 +155,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A -- models/head_detector.pth logs/training_loss.png logs/training_status.json logs/training_dashboard.png training_data/youtube/
           if ! git diff --cached --quiet; then
-            git commit -m "chore(model): 24x7 cloud YouTube head detector training update"
+            git commit -m "chore(model): 24x7 brutal cloud head detector training update"
             git pull --rebase origin main
             git push
           else

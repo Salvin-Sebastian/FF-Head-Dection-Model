@@ -42,10 +42,12 @@ class FreeFireHeadDataset(Dataset):
     """
 
     def __init__(self, data_dir, transform=None, augment=False,
-                 negatives_per_frame=3, positives_per_box=3, samples=None):
+                 negatives_per_frame=3, positives_per_box=3, samples=None,
+                 brutal=False):
         self.data_dir = data_dir
         self.transform = transform
         self.augment = augment
+        self.brutal = brutal
         self.negatives_per_frame = negatives_per_frame
         self.positives_per_box = positives_per_box
         self._img_cache = {}
@@ -249,9 +251,21 @@ class FreeFireHeadDataset(Dataset):
                 patch = np.fliplr(patch).copy()
                 if label_val > 0.5:
                     rel_bbox[0] = max(0.0, min(1.0 - rel_bbox[2], 1.0 - rel_bbox[0] - rel_bbox[2]))
-            alpha = np.random.uniform(0.85, 1.15)
-            beta = np.random.uniform(-12.0, 12.0)
-            patch = np.clip(patch.astype(np.float32) * alpha + beta, 0.0, 255.0)
+            if self.brutal:
+                if np.random.rand() < 0.25:
+                    k = int(np.random.choice([3, 5]))
+                    patch = cv2.GaussianBlur(patch, (k, k), 0)
+                alpha = np.random.uniform(0.78, 1.22)
+                beta = np.random.uniform(-18.0, 18.0)
+                patch_f = patch.astype(np.float32) * alpha + beta
+                if np.random.rand() < 0.25:
+                    noise = np.random.normal(0.0, 5.5, patch_f.shape).astype(np.float32)
+                    patch_f = patch_f + noise
+                patch = np.clip(patch_f, 0.0, 255.0)
+            else:
+                alpha = np.random.uniform(0.85, 1.15)
+                beta = np.random.uniform(-12.0, 12.0)
+                patch = np.clip(patch.astype(np.float32) * alpha + beta, 0.0, 255.0)
         else:
             patch = patch.astype(np.float32)
 
@@ -366,7 +380,8 @@ class HeadDetectionTrainer:
         return avg_loss
 
     def train(self, train_dataset, val_dataset=None, epochs=50,
-              batch_size=32, save_path="models/head_detector.pth"):
+              batch_size=32, save_path="models/head_detector.pth",
+              use_cosine=False):
         """Full training loop with stratified validation split when enough samples exist."""
         if val_dataset is None and len(train_dataset) >= 10 and hasattr(train_dataset, "samples"):
             pos_idx = [i for i, s in enumerate(train_dataset.samples) if s["label"] == 1]
@@ -404,6 +419,12 @@ class HeadDetectionTrainer:
         logger.info(f"Starting training for {epochs} epochs")
         logger.info(f"Training samples: {len(train_dataset)}" + (f" | Val samples: {len(val_dataset)}" if val_loader else ""))
 
+        scheduler = (
+            optim.lr_scheduler.CosineAnnealingLR(self.optimizer, T_max=max(1, epochs), eta_min=1e-5)
+            if use_cosine
+            else None
+        )
+
         for epoch in range(1, epochs + 1):
             train_loss = self.train_epoch(train_loader, epoch)
             metric_loss = self.validate_epoch(val_loader) if val_loader else train_loss
@@ -413,7 +434,9 @@ class HeadDetectionTrainer:
                 self.save_model(save_path)
                 logger.info(f"New best model saved! Loss: {metric_loss:.4f}")
 
-            if epoch % 10 == 0:
+            if scheduler is not None:
+                scheduler.step()
+            elif epoch % 10 == 0:
                 for param_group in self.optimizer.param_groups:
                     param_group["lr"] *= 0.8
                 logger.info("Learning rate reduced")

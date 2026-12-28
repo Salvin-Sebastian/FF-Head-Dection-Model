@@ -486,7 +486,7 @@ def _dedup_annotations(anns: list) -> list:
     return deduped
 
 
-def _build_combined_samples(yt_dir: str, live_dir: str, max_live_frames: int = 120):
+def _build_combined_samples(yt_dir: str, live_dir: str, max_live_frames: int = 120, brutal: bool = False):
     """Build frame-grouped train/val sample lists from YouTube + clean auto_live data."""
     all_records = []  # (abs_img_path, bbox, label, group_key)
 
@@ -525,17 +525,22 @@ def _build_combined_samples(yt_dir: str, live_dir: str, max_live_frames: int = 1
     val_groups = set(pos_groups[:max(1, len(pos_groups) // 5)] + neg_groups[:max(1, len(neg_groups) // 5)])
 
     train_samples, val_samples = [], []
+    pos_mult = 5 if brutal else 3
+    neg_bg_mult = 2 if brutal else 1
     for p, bbox, label, gkey in all_records:
         target = val_samples if gkey in val_groups else train_samples
         if label == 1:
-            mult = 3 if target is train_samples else 2
+            mult = pos_mult if target is train_samples else 2
             for _ in range(mult):
                 target.append({"image_path": p, "bbox": bbox, "label": 1, "mode": "jittered_head_crop"})
-            target.append({"image_path": p, "bbox": bbox, "label": 0, "mode": "background_crop"})
-        else:
-            target.append({"image_path": p, "bbox": bbox, "label": 0, "mode": "hard_negative_crop"})
-            if target is train_samples:
+            for _ in range(neg_bg_mult if target is train_samples else 1):
                 target.append({"image_path": p, "bbox": bbox, "label": 0, "mode": "background_crop"})
+        else:
+            for _ in range(2 if (brutal and target is train_samples) else 1):
+                target.append({"image_path": p, "bbox": bbox, "label": 0, "mode": "hard_negative_crop"})
+            if target is train_samples:
+                for _ in range(neg_bg_mult):
+                    target.append({"image_path": p, "bbox": bbox, "label": 0, "mode": "background_crop"})
 
     return train_samples, val_samples
 
@@ -689,6 +694,7 @@ def run_youtube_training_cycle(
     harvest_only: bool = False,
     device: str = "auto",
     proxy: str = None,
+    brutal: bool = False,
 ) -> dict:
     """Harvest new YouTube Free Fire PC gameplay videos (unless skip_download=True) and train HeadDetectorCNN."""
     os.makedirs(yt_dir, exist_ok=True)
@@ -842,7 +848,12 @@ def run_youtube_training_cycle(
             "auth_blocked": auth_blocked,
         }
 
-    train_samples, val_samples = _build_combined_samples(yt_dir, live_dir)
+    train_samples, val_samples = _build_combined_samples(
+        yt_dir,
+        live_dir,
+        max_live_frames=260 if brutal else 120,
+        brutal=brutal,
+    )
     if len(train_samples) < 16 or len(val_samples) < 8:
         logger.warning(f"Insufficient combined samples (train={len(train_samples)}, val={len(val_samples)})")
         return {
@@ -853,56 +864,96 @@ def run_youtube_training_cycle(
             "auth_blocked": auth_blocked,
         }
 
-    train_ds = FreeFireHeadDataset(yt_dir, augment=True, samples=train_samples)
+    train_ds = FreeFireHeadDataset(yt_dir, augment=True, samples=train_samples, brutal=brutal)
     val_ds = FreeFireHeadDataset(yt_dir, augment=False, samples=val_samples)
     # Increase cache cap so combined YouTube + local frames stay cached in RAM
-    train_ds._max_cached_images = 400
-    val_ds._max_cached_images = 200
+    train_ds._max_cached_images = 1200 if brutal else 400
+    val_ds._max_cached_images = 600 if brutal else 200
+
+    train_device = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
+    val_loader = torch.utils.data.DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0)
+
+    def _eval_model(m: HeadDetectorCNN) -> tuple:
+        m.eval()
+        m.to(train_device)
+        eval_helper = HeadDetectionTrainer(m, device=train_device, learning_rate=0.0005)
+        corr, tot = 0, 0
+        loss_sum = 0.0
+        with torch.no_grad():
+            for vp, vb, vl in val_loader:
+                vp = vp.to(train_device)
+                vb = vb.to(train_device)
+                vl = vl.to(train_device)
+                outs = m(vp)
+                vloss, logits = eval_helper._compute_loss(outs, vb, vl)
+                loss_sum += float(vloss.item())
+                preds = (torch.sigmoid(logits) >= 0.5).float()
+                corr += (preds == vl).sum().item()
+                tot += vl.size(0)
+        return corr / max(1, tot), loss_sum / max(1, len(val_loader))
 
     model = HeadDetectorCNN()
+    has_prev = False
+    prev_val_acc = 0.0
+    prev_val_loss = float("inf")
     if os.path.exists(save_path):
         try:
             model.load_state_dict(torch.load(save_path, map_location="cpu", weights_only=True))
-            logger.info(f"Fine-tuning from existing weights: {save_path}")
+            has_prev = True
+            prev_val_acc, prev_val_loss = _eval_model(model)
+            logger.info(
+                f"Fine-tuning from existing weights: {save_path} "
+                f"(baseline Val Acc={prev_val_acc:.2%}, Loss={prev_val_loss:.4f})"
+            )
         except Exception:
-            pass
+            has_prev = False
 
-    train_device = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
-    logger.info(f"Training HeadDetectorCNN on device={train_device} (train={len(train_samples)}, val={len(val_samples)}, epochs={epochs})")
+    logger.info(
+        f"Training HeadDetectorCNN on device={train_device} "
+        f"(brutal={brutal}, train={len(train_samples)}, val={len(val_samples)}, epochs={epochs}, batch={batch_size})"
+    )
 
     tmp_save = save_path + ".candidate.pth"
-    trainer = HeadDetectionTrainer(model, device=train_device, learning_rate=0.0007)
-    trainer.train(train_ds, val_dataset=val_ds, epochs=epochs, batch_size=batch_size, save_path=tmp_save)
+    lr = 0.0005 if brutal else 0.0007
+    trainer = HeadDetectionTrainer(model, device=train_device, learning_rate=lr)
+    trainer.train(
+        train_ds,
+        val_dataset=val_ds,
+        epochs=epochs,
+        batch_size=batch_size,
+        save_path=tmp_save,
+        use_cosine=brutal,
+    )
 
-    # Evaluate final best candidate accuracy on unseen validation set
+    # Evaluate final best candidate accuracy on the exact same unseen validation split
     if os.path.exists(tmp_save):
         model.load_state_dict(torch.load(tmp_save, map_location=trainer.device, weights_only=True))
-    model.eval()
-    val_loader = torch.utils.data.DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0)
-    corr, tot = 0, 0
-    with torch.no_grad():
-        for vp, _, vl in val_loader:
-            vp = vp.to(trainer.device)
-            vl = vl.to(trainer.device)
-            logits = model(vp)[:, 4]
-            preds = (torch.sigmoid(logits) >= 0.5).float()
-            corr += (preds == vl).sum().item()
-            tot += vl.size(0)
-    val_acc = corr / max(1, tot)
+    val_acc, cand_val_loss = _eval_model(model)
 
+    improved_over_prev = (
+        not has_prev
+        or val_acc > prev_val_acc
+        or (abs(val_acc - prev_val_acc) < 1e-6 and min(trainer.best_loss, cand_val_loss) <= prev_val_loss)
+    )
     deployed = False
-    if val_acc >= min_val_acc:
+    if val_acc >= min_val_acc and improved_over_prev:
         os.makedirs(os.path.dirname(save_path) or ".", exist_ok=True)
         model.to("cpu")
         torch.save(model.state_dict(), save_path)
         if os.path.exists(tmp_save):
             os.remove(tmp_save)
         deployed = True
-        logger.info(f"Deployed updated model -> {save_path} (Val Acc: {val_acc:.2%}, Best Loss: {trainer.best_loss:.4f})")
+        logger.info(
+            f"Deployed updated model -> {save_path} "
+            f"(Val Acc: {val_acc:.2%} vs prev {prev_val_acc:.2%}, Best Loss: {trainer.best_loss:.4f})"
+        )
     else:
         if os.path.exists(tmp_save):
             os.remove(tmp_save)
-        logger.warning(f"Kept existing model; candidate Val Acc {val_acc:.2%} < {min_val_acc:.0%}")
+        logger.warning(
+            f"Kept existing model; candidate Val Acc={val_acc:.2%} (Loss={trainer.best_loss:.4f}) "
+            f"did not beat baseline Val Acc={prev_val_acc:.2%} (Loss={prev_val_loss:.4f}) or gate {min_val_acc:.0%}"
+        )
 
     trainer.plot_loss("logs/training_loss.png")
     result = {
@@ -962,6 +1013,11 @@ def main():
         help="Exit non-zero when 0 new videos were harvested due to a YouTube auth/bot block",
     )
     parser.add_argument("--keep-videos", action="store_true", help="Keep downloaded temporary mp4 clips")
+    parser.add_argument(
+        "--brutal",
+        action="store_true",
+        help="Brutal cloud training mode: 5x crop diversity, blur/noise/contrast augmentations, CosineAnnealingLR, and strict baseline comparison",
+    )
     parser.add_argument("--loop", action="store_true", help="Run continuously while machine is powered on")
     parser.add_argument("--interval-min", type=int, default=60, help="Minutes to wait between cycles in --loop mode")
     args = parser.parse_args()
@@ -983,6 +1039,7 @@ def main():
             harvest_only=args.harvest_only,
             device=args.device,
             proxy=args.proxy,
+            brutal=args.brutal,
         )
         logger.info(f"YouTube training cycle summary: {res}")
         if args.fail_on_auth_block and res.get("auth_blocked") and res.get("new_videos", 0) == 0:
