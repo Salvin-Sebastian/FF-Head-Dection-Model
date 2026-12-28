@@ -129,9 +129,10 @@ python youtube_train.py --cookies cookies.txt
 python train_model.py --data_dir ./training_data --epochs 100 --batch_size 32 --save_path models/head_detector.pth
 ```
 
-### Option D: Cloud & Offline Training (While Your Laptop Is OFF)
-- **Auto-Train After Local Harvest (`push` to `training_data/`):** Harvest new clips on your PC for a few minutes (`python youtube_train.py --cookies cookies.txt --epochs 1`), run `git push`, and turn off your laptop — [.github/workflows/train_24x7.yml](.github/workflows/train_24x7.yml) automatically trains `HeadDetectorCNN` offline (`--skip-download`) and commits updated `models/head_detector.pth`.
-- **GitHub Actions Manual Modes (`.github/workflows/train_24x7.yml`):** Supports `harvest_or_fallback` (tries YouTube harvest and falls back to deeper training on `training_data/` if YouTube gates cloud IPs), `train_existing_only`, and `harvest_and_train` (also runs on the 2-hour cron schedule when `YT_COOKIES` is set).
+### Option D: Full Automated & Offline Training (While Your Laptop Is OFF)
+- **Windows Zero-Touch Automation (`Install_Auto_Trainer.bat` + `Auto_Harvest_And_Sync.bat`):** Registers a hidden background task that silently harvests clips on your home IP (`--harvest-only`) and pushes `training_data/` to GitHub — GitHub Actions then automatically runs full `HeadDetectorCNN` training (`on: push: paths: training_data/**`) even if you turn off your laptop right away. `Start_AimAssist.bat` automatically runs `git pull --rebase` on launch to fetch the newest weights.
+- **True 24/7 With Laptop OFF (Spare Android Phone via `cloud/setup_termux_24x7.sh`):** Runs on your home/mobile IP in Termux every 2 hours (`--harvest-only`) and pushes `training_data/youtube/` to trigger GitHub Actions cloud training automatically.
+- **GitHub Actions Manual & Proxy Modes (`.github/workflows/train_24x7.yml`):** Supports `harvest_or_fallback`, `train_existing_only`, and `harvest_and_train`, plus optional `YT_COOKIES` and `YT_PROXY` repository secrets (`--proxy`) if you have a clean home proxy.
 - **Free Cloud GPU Notebook (`cloud/colab_train_gpu.ipynb`):** Open in Google Colab / Kaggle with a T4 GPU to train deeper epochs (`--skip-download --device auto`) on all committed `training_data/`.
 - **Linux Cloud VM / VPS (`cloud/setup_cloud_vm_24x7.sh`):** Sets up a `systemd` service (`ff-youtube-trainer.service`) to run `youtube_train.py --loop` continuously.
 - **Sync Latest Cloud Weights Locally:** Run `Sync_Cloud_Model.bat` or `git pull --rebase`.
@@ -145,7 +146,10 @@ FF-Head-Dection-Model/
 │   └── train_24x7.yml          # Scheduled GitHub Actions YouTube trainer
 ├── cloud/
 │   ├── colab_train_gpu.ipynb   # Google Colab / Kaggle free GPU training notebook
-│   └── setup_cloud_vm_24x7.sh  # Ubuntu/Debian 24/7 systemd trainer installer
+│   ├── setup_cloud_vm_24x7.sh  # Ubuntu/Debian 24/7 systemd trainer installer
+│   └── setup_termux_24x7.sh    # Android Termux 24/7 Wi-Fi harvester loop
+├── Auto_Harvest_And_Sync.bat   # Harvests YouTube frames & pushes for cloud training
+├── Install_Auto_Trainer.bat    # Registers hidden Windows background auto-harvest task
 ├── models/
 │   ├── head_detector.pth       # Pre-trained CNN head detector weights
 │   ├── llm_strategy.json       # Controller strategy state

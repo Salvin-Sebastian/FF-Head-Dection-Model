@@ -17,6 +17,12 @@ pause >nul
 
 cd /d "%~dp0"
 
+REM Silently sync latest cloud-trained weights if git is configured
+where git >nul 2>&1
+if not errorlevel 1 (
+    git pull --rebase >nul 2>&1
+)
+
 REM Check if Python is installed
 python --version >nul 2>&1
 if errorlevel 1 (

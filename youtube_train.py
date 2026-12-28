@@ -88,7 +88,7 @@ def _is_clean_pc_gameplay(entry: dict) -> bool:
 
 
 def search_gameplay_videos(
-    queries: list, max_candidates: int = 12, cookies_file: str = None
+    queries: list, max_candidates: int = 12, cookies_file: str = None, proxy: str = None
 ) -> list:
     """Search YouTube via yt-dlp without downloading and return clean PC gameplay entries."""
     import yt_dlp
@@ -98,6 +98,8 @@ def search_gameplay_videos(
     opts = {"quiet": True, "extract_flat": True, "skip_download": True}
     if cookies_file and os.path.isfile(cookies_file):
         opts["cookiefile"] = cookies_file
+    if proxy:
+        opts["proxy"] = proxy
     with yt_dlp.YoutubeDL(opts) as ydl:
         for query in queries:
             try:
@@ -154,6 +156,7 @@ def download_gameplay_segments(
     segments_per_video: int = 3,
     cookies_file: str = None,
     status_out: dict = None,
+    proxy: str = None,
 ) -> list:
     """
     Download multiple 720p landscape combat slices across a long BR/CS Ranked video
@@ -196,6 +199,8 @@ def download_gameplay_segments(
 
         for label, attempt_cookies, extractor_args in attempts:
             cmd = [sys.executable, "-m", "yt_dlp", "--no-playlist", *js_args]
+            if proxy:
+                cmd.extend(["--proxy", proxy])
             if attempt_cookies:
                 cmd.extend(["--cookies", attempt_cookies])
             if extractor_args:
@@ -538,7 +543,9 @@ def run_youtube_training_cycle(
     cookies_file: str = None,
     require_new_videos: bool = False,
     skip_download: bool = False,
+    harvest_only: bool = False,
     device: str = "auto",
+    proxy: str = None,
 ) -> dict:
     """Harvest new YouTube Free Fire PC gameplay videos (unless skip_download=True) and train HeadDetectorCNN."""
     os.makedirs(yt_dir, exist_ok=True)
@@ -576,7 +583,7 @@ def run_youtube_training_cycle(
         from ultralytics import YOLO
 
         queries = queries or DEFAULT_QUERIES
-        candidates = search_gameplay_videos(queries, max_candidates=12, cookies_file=cookies_file)
+        candidates = search_gameplay_videos(queries, max_candidates=12, cookies_file=cookies_file, proxy=proxy)
         # Prefer long full-map BR Ranked / CS Ranked matches first
         candidates.sort(key=lambda c: c.get("duration", 0), reverse=True)
         new_candidates = [c for c in candidates if c["id"] not in processed_ids]
@@ -597,6 +604,7 @@ def run_youtube_training_cycle(
                     segments_per_video=segments_per_video,
                     cookies_file=cookies_file,
                     status_out=dl_status,
+                    proxy=proxy,
                 )
                 if dl_status.get("auth_blocked"):
                     auth_blocked = True
@@ -681,6 +689,15 @@ def run_youtube_training_cycle(
         existing_anns = _dedup_annotations(existing_anns)
         _write_json_atomic(ann_path, existing_anns)
         _write_json_atomic(proc_path, sorted(processed_ids))
+
+    if harvest_only or epochs <= 0:
+        return {
+            "new_videos": harvested_videos,
+            "new_frames": total_new_frames,
+            "new_anns": total_new_anns,
+            "trained": False,
+            "auth_blocked": auth_blocked,
+        }
 
     train_samples, val_samples = _build_combined_samples(yt_dir, live_dir)
     if len(train_samples) < 16 or len(val_samples) < 8:
@@ -771,10 +788,16 @@ def main():
     parser.add_argument("--save-path", type=str, default="models/head_detector.pth", help="Target model weights path")
     parser.add_argument("--device", type=str, default="auto", choices=("auto", "cpu", "cuda"), help="Training device")
     parser.add_argument("--cookies", type=str, default=None, help="Path to Netscape cookies.txt for yt-dlp")
+    parser.add_argument("--proxy", type=str, default=None, help="Optional HTTP/SOCKS proxy URL for yt-dlp")
     parser.add_argument(
         "--skip-download",
         action="store_true",
         help="Skip YouTube search/download and train directly on committed training_data/ (ideal for Colab GPU or offline cloud training)",
+    )
+    parser.add_argument(
+        "--harvest-only",
+        action="store_true",
+        help="Only download and annotate new frames without running local CNN training",
     )
     parser.add_argument(
         "--require-new-videos",
@@ -805,7 +828,9 @@ def main():
             cookies_file=args.cookies,
             require_new_videos=args.require_new_videos,
             skip_download=args.skip_download,
+            harvest_only=args.harvest_only,
             device=args.device,
+            proxy=args.proxy,
         )
         logger.info(f"YouTube training cycle summary: {res}")
         if args.fail_on_auth_block and res.get("auth_blocked") and res.get("new_videos", 0) == 0:
