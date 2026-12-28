@@ -768,55 +768,63 @@ def run_youtube_training_cycle(
             for vid_info in new_candidates:
                 if harvested_videos >= max_videos:
                     break
-                dl_status = {}
-                vpaths = download_gameplay_segments(
-                    vid_info,
-                    tmp_dir,
-                    clip_seconds=clip_seconds,
-                    segments_per_video=segments_per_video,
-                    cookies_file=cookies_file,
-                    status_out=dl_status,
-                    proxy=proxy,
-                )
-                if dl_status.get("auth_blocked"):
-                    auth_blocked = True
-                if not vpaths:
-                    if dl_status.get("auth_blocked"):
-                        consecutive_auth_blocks += 1
-                        if consecutive_auth_blocks >= 2:
-                            logger.error(
-                                "Stopping downloads early: YouTube is gating this IP with a bot/cookies check. "
-                                "Add a YT_COOKIES secret in GitHub Actions or run youtube_train.py locally."
-                            )
-                            break
-                    continue
-                consecutive_auth_blocks = 0
-                vid_frames = 0
-                vid_heads = 0
-                for seg_i, vpath in enumerate(vpaths):
-                    new_anns, n_frames = extract_and_annotate_video(
-                        vpath, vid_info["id"], yt_dir, teacher=teacher,
-                        max_frames_per_video=30, seg_tag=f"s{seg_i}_",
+                try:
+                    dl_status = {}
+                    vpaths = download_gameplay_segments(
+                        vid_info,
+                        tmp_dir,
+                        clip_seconds=clip_seconds,
+                        segments_per_video=segments_per_video,
+                        cookies_file=cookies_file,
+                        status_out=dl_status,
+                        proxy=proxy,
                     )
-                    # Idempotent annotation update: replace any prior records for the same image_path
-                    new_paths = {a.get("image_path") for a in new_anns}
-                    if new_paths:
-                        existing_anns = [a for a in existing_anns if a.get("image_path") not in new_paths]
-                    existing_anns.extend(new_anns)
-                    vid_frames += n_frames
-                    vid_heads += sum(1 for a in new_anns if a["label"] == 1)
-                    total_new_frames += n_frames
-                    total_new_anns += len(new_anns)
-                    if not keep_videos and os.path.exists(vpath):
-                        try:
-                            os.remove(vpath)
-                        except OSError:
-                            pass
-                processed_ids.add(vid_info["id"])
-                harvested_videos += 1
-                logger.info(
-                    f"Extracted {vid_frames} Battle-World frames ({vid_heads} heads) from {vid_info['id']} ({vid_info['duration']}s)"
-                )
+                    if dl_status.get("auth_blocked"):
+                        auth_blocked = True
+                    if not vpaths:
+                        if dl_status.get("auth_blocked"):
+                            consecutive_auth_blocks += 1
+                            if consecutive_auth_blocks >= 2:
+                                logger.error(
+                                    "Stopping downloads early: YouTube is gating this IP with a bot/cookies check. "
+                                    "Add a YT_COOKIES secret in GitHub Actions or run youtube_train.py locally."
+                                )
+                                break
+                        continue
+                    consecutive_auth_blocks = 0
+                    vid_frames = 0
+                    vid_heads = 0
+                    for seg_i, vpath in enumerate(vpaths):
+                        new_anns, n_frames = extract_and_annotate_video(
+                            vpath, vid_info["id"], yt_dir, teacher=teacher,
+                            max_frames_per_video=30, seg_tag=f"s{seg_i}_",
+                        )
+                        # Idempotent annotation update: replace any prior records for the same image_path
+                        new_paths = {a.get("image_path") for a in new_anns}
+                        if new_paths:
+                            existing_anns = [a for a in existing_anns if a.get("image_path") not in new_paths]
+                        existing_anns.extend(new_anns)
+                        vid_frames += n_frames
+                        vid_heads += sum(1 for a in new_anns if a["label"] == 1)
+                        total_new_frames += n_frames
+                        total_new_anns += len(new_anns)
+                        if not keep_videos and os.path.exists(vpath):
+                            try:
+                                os.remove(vpath)
+                            except OSError:
+                                pass
+                    processed_ids.add(vid_info["id"])
+                    harvested_videos += 1
+                    # Persist annotations and processed IDs immediately after each video so partial runs never lose progress
+                    existing_anns = _dedup_annotations(existing_anns)
+                    _write_json_atomic(ann_path, existing_anns)
+                    _write_json_atomic(proc_path, sorted(processed_ids))
+                    logger.info(
+                        f"Extracted {vid_frames} Battle-World frames ({vid_heads} heads) from {vid_info['id']} ({vid_info['duration']}s)"
+                    )
+                except Exception as vid_err:
+                    logger.warning(f"Skipping video {vid_info.get('id')} after error: {vid_err}")
+                    continue
         finally:
             if not keep_videos and os.path.exists(tmp_dir):
                 shutil.rmtree(tmp_dir, ignore_errors=True)
