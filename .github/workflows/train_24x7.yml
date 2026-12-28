@@ -192,8 +192,6 @@ jobs:
             exit 0
           fi
 
-          STAGE_TARGETS=("${CHANGED_PATHS[@]}" "${YT_CHANGED[@]}" "${YT_DELETED[@]}")
-
           for attempt in 1 2 3; do
             git reset --hard || { echo "ERROR: git reset --hard failed"; exit 1; }
             git fetch origin main || { echo "ERROR: git fetch origin main failed"; exit 1; }
@@ -202,9 +200,18 @@ jobs:
             if [ -d "$OUT_STAGE" ] && [ -n "$(ls -A "$OUT_STAGE")" ]; then
               cp -rf "$OUT_STAGE/." .
             fi
+            STAGE_TARGETS=("${CHANGED_PATHS[@]}" "${YT_CHANGED[@]}")
             for d in "${YT_DELETED[@]}"; do
               rm -f "$d"
+              if git ls-files --error-unmatch -- "$d" >/dev/null 2>&1; then
+                STAGE_TARGETS+=("$d")
+              fi
             done
+
+            if [ "${#STAGE_TARGETS[@]}" -eq 0 ]; then
+              echo "Already up to date on origin/main."
+              exit 0
+            fi
 
             git add -A -- "${STAGE_TARGETS[@]}"
             if git diff --cached --quiet; then
