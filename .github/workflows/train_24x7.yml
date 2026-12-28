@@ -51,6 +51,11 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Sync workspace to latest origin/main
+        run: |
+          git fetch origin main || { echo "ERROR: git fetch origin main failed"; exit 1; }
+          git reset --hard origin/main || { echo "ERROR: git reset --hard origin/main failed"; exit 1; }
+
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
@@ -113,9 +118,6 @@ jobs:
             BRUTAL_FLAG="--brutal"
           fi
 
-          # Always start training from the latest origin/main weights & dataset even if a concurrent job pushed
-          git fetch origin main && git reset --hard origin/main
-
           if [ "$EVENT_NAME" = "push" ]; then
             echo "Phone harvest pushed -> running 120-epoch brutal fine-tune on updated dataset."
             python youtube_train.py --skip-download $BRUTAL_FLAG --epochs 120 --batch-size 32 --max-stored-frames 1200
@@ -156,33 +158,55 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          PATHS_TO_SAVE="models/head_detector.pth models/llm_strategy.json logs/training_loss.png logs/training_status.json logs/training_dashboard.png"
-          if [ -n "$(git status --porcelain -- training_data/youtube/)" ]; then
-            PATHS_TO_SAVE="$PATHS_TO_SAVE training_data/youtube/"
-          fi
-          git add -A -- $PATHS_TO_SAVE
-          if git diff --cached --quiet; then
+
+          OUT_STAGE="$RUNNER_TEMP/trained_out"
+          rm -rf "$OUT_STAGE" && mkdir -p "$OUT_STAGE"
+          CHANGED_PATHS=()
+
+          for p in models/head_detector.pth models/llm_strategy.json logs/training_loss.png logs/training_status.json logs/training_dashboard.png; do
+            if [ -n "$(git status --porcelain -- "$p")" ]; then
+              CHANGED_PATHS+=("$p")
+              if [ -f "$p" ]; then
+                cp --parents "$p" "$OUT_STAGE/"
+              fi
+            fi
+          done
+
+          YT_CHANGED=()
+          YT_DELETED=()
+          while IFS= read -r -d '' f; do
+            YT_CHANGED+=("$f")
+            cp --parents "$f" "$OUT_STAGE/"
+          done < <(
+            {
+              git diff --name-only -z --diff-filter=ACMR -- training_data/youtube/
+              git ls-files --others --exclude-standard -z -- training_data/youtube/
+            }
+          )
+          while IFS= read -r -d '' f; do
+            YT_DELETED+=("$f")
+          done < <(git diff --name-only -z --diff-filter=D -- training_data/youtube/)
+
+          if [ "${#CHANGED_PATHS[@]}" -eq 0 ] && [ "${#YT_CHANGED[@]}" -eq 0 ] && [ "${#YT_DELETED[@]}" -eq 0 ]; then
             echo "No model updates to commit."
             exit 0
           fi
 
-          OUT_STAGE="$RUNNER_TEMP/trained_out"
-          rm -rf "$OUT_STAGE" && mkdir -p "$OUT_STAGE"
-          for p in models/head_detector.pth models/llm_strategy.json logs/training_loss.png logs/training_status.json logs/training_dashboard.png; do
-            if [ -f "$p" ]; then
-              cp --parents "$p" "$OUT_STAGE/"
-            fi
-          done
-          if [ -n "$(git status --porcelain -- training_data/youtube/)" ]; then
-            cp -r --parents training_data/youtube "$OUT_STAGE/"
-          fi
+          STAGE_TARGETS=("${CHANGED_PATHS[@]}" "${YT_CHANGED[@]}" "${YT_DELETED[@]}")
 
           for attempt in 1 2 3; do
-            git reset --hard
-            git fetch origin main
-            git reset --hard origin/main
-            cp -rf "$OUT_STAGE/." .
-            git add -A -- $PATHS_TO_SAVE
+            git reset --hard || { echo "ERROR: git reset --hard failed"; exit 1; }
+            git fetch origin main || { echo "ERROR: git fetch origin main failed"; exit 1; }
+            git reset --hard origin/main || { echo "ERROR: git reset --hard origin/main failed"; exit 1; }
+
+            if [ -d "$OUT_STAGE" ] && [ -n "$(ls -A "$OUT_STAGE")" ]; then
+              cp -rf "$OUT_STAGE/." .
+            fi
+            for d in "${YT_DELETED[@]}"; do
+              rm -f "$d"
+            done
+
+            git add -A -- "${STAGE_TARGETS[@]}"
             if git diff --cached --quiet; then
               echo "Already up to date on origin/main."
               exit 0
