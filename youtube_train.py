@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
 
 import cv2
 import numpy as np
@@ -527,6 +528,136 @@ def _build_combined_samples(yt_dir: str, live_dir: str, max_live_frames: int = 1
     return train_samples, val_samples
 
 
+def _update_training_telemetry(
+    result: dict,
+    loss_history: list,
+    val_loss_history: list,
+    yt_dir: str,
+    live_dir: str,
+    processed_count: int,
+    status_path: str = "logs/training_status.json",
+    dashboard_path: str = "logs/training_dashboard.png",
+) -> None:
+    """Persist structured training history JSON and render a dark-mode mobile dashboard graph."""
+    now_utc = datetime.now(timezone.utc)
+    now_ist = now_utc + timedelta(hours=5, minutes=30)
+
+    def _count_anns(path: str) -> tuple:
+        if not os.path.exists(path):
+            return 0, 0
+        try:
+            with open(path, "r") as f:
+                rows = json.load(f)
+            heads = sum(1 for r in rows if int(r.get("label", 0)) == 1)
+            return len(rows), heads
+        except Exception:
+            return 0, 0
+
+    yt_anns, yt_heads = _count_anns(os.path.join(yt_dir, "annotations.json"))
+    live_anns, live_heads = _count_anns(os.path.join(live_dir, "annotations.json"))
+    frames_dir = os.path.join(yt_dir, "frames")
+    yt_frames_count = len([fn for fn in os.listdir(frames_dir) if fn.endswith(".png")]) if os.path.isdir(frames_dir) else 0
+
+    prev = {}
+    if os.path.exists(status_path):
+        try:
+            with open(status_path, "r") as f:
+                prev = json.load(f)
+        except Exception:
+            prev = {}
+
+    history = list(prev.get("history", []))
+    entry = {
+        "ts_utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "ts_ist": now_ist.strftime("%d %b %H:%M IST"),
+        "val_acc": round(float(result.get("val_acc", 0.0)), 4),
+        "best_val_loss": round(float(result.get("best_val_loss", 0.0)), 4),
+        "deployed": bool(result.get("deployed", False)),
+        "new_videos": int(result.get("new_videos", 0)),
+        "new_frames": int(result.get("new_frames", 0)),
+        "total_yt_anns": yt_anns,
+        "total_live_anns": live_anns,
+    }
+    history.append(entry)
+    history = history[-60:]
+
+    payload = {
+        "updated_utc": entry["ts_utc"],
+        "updated_ist": now_ist.strftime("%Y-%m-%d %H:%M IST"),
+        "latest": {
+            "val_acc": entry["val_acc"],
+            "best_val_loss": entry["best_val_loss"],
+            "deployed": entry["deployed"],
+            "train_samples": int(result.get("train_samples", 0)),
+            "val_samples": int(result.get("val_samples", 0)),
+            "new_videos": entry["new_videos"],
+            "new_frames": entry["new_frames"],
+            "total_yt_frames": yt_frames_count,
+            "total_yt_anns": yt_anns,
+            "total_yt_heads": yt_heads,
+            "total_live_anns": live_anns,
+            "total_live_heads": live_heads,
+            "processed_videos": int(processed_count),
+            "loss_history": [round(float(x), 4) for x in (loss_history or [])],
+            "val_loss_history": [round(float(x), 4) for x in (val_loss_history or [])],
+        },
+        "history": history,
+    }
+    _write_json_atomic(status_path, payload)
+
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+
+        os.makedirs(os.path.dirname(dashboard_path) or ".", exist_ok=True)
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13, 5.2), facecolor="#0b1220")
+        for ax in (ax1, ax2):
+            ax.set_facecolor("#111a2e")
+            ax.tick_params(colors="#cbd5e1", labelsize=9)
+            for spine in ax.spines.values():
+                spine.set_color("#334155")
+            ax.grid(True, color="#1e293b", linestyle="--", linewidth=0.7)
+
+        # Panel 1: Epoch Train vs Validation Loss
+        if loss_history:
+            ep = list(range(1, len(loss_history) + 1))
+            ax1.plot(ep, loss_history, color="#38bdf8", linewidth=2.2, label="Train Loss")
+            if val_loss_history:
+                ax1.plot(list(range(1, len(val_loss_history) + 1)), val_loss_history, color="#f472b6", linewidth=2.2, label="Val Loss")
+        ax1.set_title("Latest Training Cycle Loss", color="#f8fafc", fontsize=11, fontweight="bold")
+        ax1.set_xlabel("Epoch", color="#94a3b8")
+        ax1.set_ylabel("Loss", color="#94a3b8")
+        ax1.legend(facecolor="#0f172a", edgecolor="#334155", labelcolor="#e2e8f0")
+
+        # Panel 2: Validation Accuracy Across Runs
+        run_idx = list(range(1, len(history) + 1))
+        accs = [h["val_acc"] * 100.0 for h in history]
+        ax2.plot(run_idx, accs, color="#22c55e", marker="o", markersize=5, linewidth=2.2, label="Val Accuracy (%)")
+        ax2.axhline(80.0, color="#f59e0b", linestyle="--", linewidth=1.3, label="Deploy Gate (80%)")
+        ax2.set_ylim(max(0.0, min(accs + [75.0]) - 5.0), 102.0)
+        ax2.set_title("Model Accuracy History (All Runs)", color="#f8fafc", fontsize=11, fontweight="bold")
+        ax2.set_xlabel("Training Run #", color="#94a3b8")
+        ax2.set_ylabel("Validation Accuracy (%)", color="#94a3b8")
+        ax2.legend(facecolor="#0f172a", edgecolor="#334155", labelcolor="#e2e8f0")
+
+        badge = "DEPLOYED" if entry["deployed"] else "KEPT PREV"
+        fig.suptitle(
+            f"FF HeadDetectorCNN Live Monitor  |  Val Acc: {entry['val_acc']:.1%} ({badge})  |  "
+            f"Data: {yt_anns + live_anns} anns ({yt_frames_count} YT frames)  |  {payload['updated_ist']}",
+            color="#f8fafc",
+            fontsize=11.5,
+            fontweight="bold",
+        )
+        plt.tight_layout(rect=[0, 0, 1, 0.92])
+        tmp_png = dashboard_path + ".tmp.png"
+        plt.savefig(tmp_png, dpi=140, facecolor=fig.get_facecolor())
+        plt.close(fig)
+        os.replace(tmp_png, dashboard_path)
+    except Exception as e:
+        logger.warning(f"Could not render training dashboard image: {e}")
+
+
 def run_youtube_training_cycle(
     queries: list = None,
     max_videos: int = 5,
@@ -755,14 +886,14 @@ def run_youtube_training_cycle(
         if os.path.exists(tmp_save):
             os.remove(tmp_save)
         deployed = True
-        trainer.plot_loss("logs/training_loss.png")
         logger.info(f"Deployed updated model -> {save_path} (Val Acc: {val_acc:.2%}, Best Loss: {trainer.best_loss:.4f})")
     else:
         if os.path.exists(tmp_save):
             os.remove(tmp_save)
         logger.warning(f"Kept existing model; candidate Val Acc {val_acc:.2%} < {min_val_acc:.0%}")
 
-    return {
+    trainer.plot_loss("logs/training_loss.png")
+    result = {
         "new_videos": harvested_videos,
         "new_frames": total_new_frames,
         "new_anns": total_new_anns,
@@ -774,6 +905,15 @@ def run_youtube_training_cycle(
         "trained": True,
         "auth_blocked": auth_blocked,
     }
+    _update_training_telemetry(
+        result,
+        trainer.loss_history,
+        trainer.val_loss_history,
+        yt_dir=yt_dir,
+        live_dir=live_dir,
+        processed_count=len(processed_ids),
+    )
+    return result
 
 
 def main():

@@ -1,0 +1,48 @@
+{
+  "updated_utc": "2026-12-28T09:36:29Z",
+  "updated_ist": "2026-12-28 15:06 IST",
+  "latest": {
+    "val_acc": 0.9494,
+    "best_val_loss": 0.1299,
+    "deployed": true,
+    "train_samples": 1228,
+    "val_samples": 237,
+    "new_videos": 0,
+    "new_frames": 0,
+    "total_yt_frames": 128,
+    "total_yt_anns": 99,
+    "total_yt_heads": 21,
+    "total_live_anns": 329,
+    "total_live_heads": 329,
+    "processed_videos": 3,
+    "loss_history": [
+      0.1135,
+      0.1201,
+      0.1334,
+      0.1238,
+      0.1226,
+      0.1026
+    ],
+    "val_loss_history": [
+      0.2282,
+      0.1461,
+      0.1409,
+      0.1299,
+      0.1521,
+      0.2279
+    ]
+  },
+  "history": [
+    {
+      "ts_utc": "2026-12-28T09:36:29Z",
+      "ts_ist": "28 Dec 15:06 IST",
+      "val_acc": 0.9494,
+      "best_val_loss": 0.1299,
+      "deployed": true,
+      "new_videos": 0,
+      "new_frames": 0,
+      "total_yt_anns": 99,
+      "total_live_anns": 329
+    }
+  ]
+}

@@ -8,6 +8,14 @@ The repository includes ready-to-use pre-trained weights (`models/head_detector.
 
 ---
 
+## Live Cloud Training Monitor (Phone & Desktop)
+- **Mobile Live Web Dashboard:** [Open Live Monitor](https://salvin-sebastian.github.io/FF-Head-Dection-Model/) *(enable once in GitHub **Settings -> Pages -> Deploy from `main` / `/docs`**)* — auto-refreshes every 30s with live GitHub Actions status, epoch loss, and accuracy history.
+- **GitHub Actions Runs:** [View Cloud Runs](https://github.com/Salvin-Sebastian/FF-Head-Dection-Model/actions)
+
+![Live Training Dashboard](logs/training_dashboard.png)
+
+---
+
 ## Quick Start (Use the Pre-Trained Model)
 
 ### 1. Clone & Install

@@ -137,7 +137,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A -- models/head_detector.pth logs/training_loss.png training_data/youtube/
+          git add -A -- models/head_detector.pth logs/training_loss.png logs/training_status.json logs/training_dashboard.png training_data/youtube/
           if ! git diff --cached --quiet; then
             git commit -m "chore(model): 24x7 cloud YouTube head detector training update"
             git pull --rebase origin main

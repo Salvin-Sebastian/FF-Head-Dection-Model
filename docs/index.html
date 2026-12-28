@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FF HeadDetectorCNN — Live Mobile Monitor</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js"></script>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --card: #111a2e;
+      --border: #23304d;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --green: #22c55e;
+      --blue: #38bdf8;
+      --pink: #f472b6;
+      --amber: #f59e0b;
+      --red: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 14px;
+      max-width: 960px;
+      margin: 0 auto;
+    }
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .title h1 { font-size: 1.15rem; font-weight: 700; }
+    .title p { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+      background: var(--card);
+      border: 1px solid var(--border);
+    }
+    .dot {
+      width: 9px; height: 9px; border-radius: 50%;
+      background: var(--blue);
+    }
+    .dot.live { background: var(--green); animation: pulse 1.3s infinite; }
+    .dot.err { background: var(--red); }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    @media (min-width: 680px) {
+      .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .kpi-label { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .kpi-val { font-size: 1.35rem; font-weight: 700; margin-top: 4px; }
+    .kpi-sub { font-size: 0.72rem; color: var(--muted); margin-top: 2px; }
+    .charts {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    @media (min-width: 720px) {
+      .charts { grid-template-columns: 1fr 1fr; }
+    }
+    .chart-box { height: 240px; position: relative; }
+    h2 { font-size: 0.92rem; margin-bottom: 10px; color: var(--text); }
+    .runs { display: flex; flex-direction: column; gap: 8px; }
+    .run-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 0.8rem;
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: rgba(255,255,255,0.02);
+      border: 1px solid var(--border);
+    }
+    .tag {
+      padding: 2px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 600;
+    }
+    .tag.ok { background: rgba(34,197,94,0.16); color: var(--green); }
+    .tag.run { background: rgba(56,189,248,0.16); color: var(--blue); }
+    .tag.fail { background: rgba(239,68,68,0.16); color: var(--red); }
+    .toolbar {
+      display: flex; justify-content: space-between; align-items: center;
+      margin-bottom: 12px; font-size: 0.76rem; color: var(--muted);
+    }
+    button {
+      background: #1e293b; color: var(--text); border: 1px solid var(--border);
+      padding: 6px 12px; border-radius: 8px; font-size: 0.78rem; cursor: pointer;
+    }
+    .img-wrap img { width: 100%; border-radius: 10px; border: 1px solid var(--border); margin-top: 8px; }
+    a { color: var(--blue); text-decoration: none; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">
+      <h1>FF HeadDetectorCNN — Live Training Monitor</h1>
+      <p>Created by <a href="https://github.com/Salvin-Sebastian/FF-Head-Dection-Model" target="_blank">Salvin Sebastian</a></p>
+    </div>
+    <div class="pill">
+      <span id="live-dot" class="dot"></span>
+      <span id="live-text">Checking GitHub...</span>
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <span id="last-sync">Last updated: —</span>
+    <button onclick="refreshAll()">Refresh Now (<span id="countdown">30</span>s)</button>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="kpi-label">Validation Accuracy</div>
+      <div id="kpi-acc" class="kpi-val">—</div>
+      <div id="kpi-deploy" class="kpi-sub">Deploy gate: 80%</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Best Val Loss</div>
+      <div id="kpi-loss" class="kpi-val">—</div>
+      <div id="kpi-samples" class="kpi-sub">Samples: —</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Total Dataset</div>
+      <div id="kpi-anns" class="kpi-val">—</div>
+      <div id="kpi-frames" class="kpi-sub">YT frames: —</div>
+    </div>
+    <div class="card">
+      <div class="kpi-label">Processed Videos</div>
+      <div id="kpi-vids" class="kpi-val">—</div>
+      <div id="kpi-updated" class="kpi-sub">Trained: —</div>
+    </div>
+  </div>
+
+  <div class="charts">
+    <div class="card">
+      <h2>Latest Cycle Loss (Epoch)</h2>
+      <div class="chart-box"><canvas id="lossChart"></canvas></div>
+    </div>
+    <div class="card">
+      <h2>Validation Accuracy History (%)</h2>
+      <div class="chart-box"><canvas id="accChart"></canvas></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-bottom: 14px;">
+    <h2>Recent Cloud Training Runs</h2>
+    <div id="runs-list" class="runs"><div class="kpi-sub">Loading workflow runs...</div></div>
+  </div>
+
+  <div class="card img-wrap">
+    <h2>Rendered Snapshot Graph</h2>
+    <img id="dash-img" alt="Live Training Dashboard" />
+  </div>
+
+  <script>
+    const REPO = "Salvin-Sebastian/FF-Head-Dection-Model";
+    const RAW_BASE = `https://raw.githubusercontent.com/${REPO}/main`;
+    let lossChart = null, accChart = null, timer = 30;
+
+    function fmtIST(iso) {
+      if (!iso) return "—";
+      try {
+        return new Date(iso).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", hour12: true });
+      } catch { return iso; }
+    }
+
+    async function loadTelemetry() {
+      const bust = Date.now();
+      let data = null;
+      for (const url of [`${RAW_BASE}/logs/training_status.json?t=${bust}`, `../logs/training_status.json?t=${bust}`]) {
+        try {
+          const r = await fetch(url);
+          if (r.ok) { data = await r.json(); break; }
+        } catch (_) {}
+      }
+      document.getElementById("dash-img").src = `${RAW_BASE}/logs/training_dashboard.png?t=${bust}`;
+      if (!data || !data.latest) return;
+
+      const l = data.latest;
+      document.getElementById("kpi-acc").textContent = `${(l.val_acc * 100).toFixed(1)}%`;
+      document.getElementById("kpi-deploy").textContent = l.deployed ? "Status: DEPLOYED" : "Status: Kept previous weights";
+      document.getElementById("kpi-loss").textContent = Number(l.best_val_loss).toFixed(4);
+      document.getElementById("kpi-samples").textContent = `Train ${l.train_samples} / Val ${l.val_samples}`;
+      document.getElementById("kpi-anns").textContent = `${l.total_yt_anns + l.total_live_anns} anns`;
+      document.getElementById("kpi-frames").textContent = `YT ${l.total_yt_frames} frames | Live ${l.total_live_anns}`;
+      document.getElementById("kpi-vids").textContent = String(l.processed_videos);
+      document.getElementById("kpi-updated").textContent = data.updated_ist || fmtIST(data.updated_utc);
+
+      const tLoss = l.loss_history || [];
+      const vLoss = l.val_loss_history || [];
+      const epLabels = tLoss.map((_, i) => `E${i + 1}`);
+      if (lossChart) lossChart.destroy();
+      lossChart = new Chart(document.getElementById("lossChart"), {
+        type: "line",
+        data: {
+          labels: epLabels,
+          datasets: [
+            { label: "Train Loss", data: tLoss, borderColor: "#38bdf8", tension: 0.25, pointRadius: 2 },
+            { label: "Val Loss", data: vLoss, borderColor: "#f472b6", tension: 0.25, pointRadius: 2 }
+          ]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          scales: { x: { ticks: { color: "#94a3b8" } }, y: { ticks: { color: "#94a3b8" } } },
+          plugins: { legend: { labels: { color: "#e2e8f0" } } }
+        }
+      });
+
+      const hist = data.history || [];
+      if (accChart) accChart.destroy();
+      accChart = new Chart(document.getElementById("accChart"), {
+        type: "line",
+        data: {
+          labels: hist.map((h, i) => h.ts_ist || `#${i + 1}`),
+          datasets: [
+            { label: "Val Accuracy %", data: hist.map(h => +(h.val_acc * 100).toFixed(2)), borderColor: "#22c55e", tension: 0.2, pointRadius: 3 },
+            { label: "80% Gate", data: hist.map(() => 80), borderColor: "#f59e0b", borderDash: [5, 5], pointRadius: 0 }
+          ]
+        },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          scales: { x: { ticks: { color: "#94a3b8", maxTicksLimit: 5 } }, y: { min: 0, max: 100, ticks: { color: "#94a3b8" } } },
+          plugins: { legend: { labels: { color: "#e2e8f0" } } }
+        }
+      });
+    }
+
+    async function loadRuns() {
+      try {
+        const r = await fetch(`https://api.github.com/repos/${REPO}/actions/runs?per_page=6`);
+        if (!r.ok) return;
+        const json = await r.json();
+        const runs = json.workflow_runs || [];
+        const active = runs.find(x => x.status === "in_progress" || x.status === "queued");
+        const dot = document.getElementById("live-dot");
+        const txt = document.getElementById("live-text");
+        if (active) {
+          dot.className = "dot live";
+          txt.textContent = `TRAINING NOW (#${active.run_number})`;
+        } else if (runs[0] && runs[0].conclusion === "failure") {
+          dot.className = "dot err";
+          txt.textContent = `Last run failed (#${runs[0].run_number})`;
+        } else if (runs[0]) {
+          dot.className = "dot";
+          txt.textContent = `Idle — Last run #${runs[0].run_number} (${runs[0].conclusion || runs[0].status})`;
+        }
+
+        const list = document.getElementById("runs-list");
+        list.innerHTML = runs.map(run => {
+          const st = run.status === "completed" ? (run.conclusion || "done") : run.status;
+          const cls = st === "success" ? "ok" : (run.status !== "completed" ? "run" : "fail");
+          return `<a class="run-item" href="${run.html_url}" target="_blank">
+            <span><strong>#${run.run_number}</strong> • ${run.event} • <code>${run.head_sha.slice(0,7)}</code><br><small style="color:#94a3b8">${fmtIST(run.created_at)}</small></span>
+            <span class="tag ${cls}">${st}</span>
+          </a>`;
+        }).join("") || "<div class='kpi-sub'>No runs yet.</div>";
+      } catch (_) {}
+    }
+
+    async function refreshAll() {
+      timer = 30;
+      await Promise.all([loadTelemetry(), loadRuns()]);
+      document.getElementById("last-sync").textContent = "Checked: " + new Date().toLocaleTimeString("en-IN");
+    }
+
+    setInterval(() => {
+      timer--;
+      if (timer <= 0) refreshAll();
+      document.getElementById("countdown").textContent = timer;
+    }, 1000);
+
+    refreshAll();
+  </script>
+</body>
+</html>
