@@ -423,7 +423,7 @@ def extract_and_annotate_video(
                     "source": f"yt_teacher_{vid}",
                 }
                 if prev_rgb is not None:
-                    dmg = dmg_detector.detect(
+                    dmg = dmg_detector.analyze_damage(
                         rgb,
                         prev_frame_rgb=prev_rgb,
                         roi_box=(int(x1), int(y1), int(x2), int(y2)),
