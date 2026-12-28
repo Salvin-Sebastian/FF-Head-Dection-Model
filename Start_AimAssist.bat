@@ -1,6 +1,7 @@
 @echo off
 echo ========================================
 echo   Free Fire Headshot Aim Assist
+echo   By Salvin Sebastian (@Salvin-Sebastian)
 echo   LLM-Powered Aim Assist for MSI Game Booster
 echo ========================================
 echo.

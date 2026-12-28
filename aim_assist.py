@@ -1,6 +1,7 @@
 """
 Free Fire Headshot Aim Assist - Main Entry Point
 LLM-powered aim assist for Free Fire on MSI Game Booster
+Author: Salvin Sebastian (https://github.com/Salvin-Sebastian)
 
 Architecture:
 ┌─────────────────────────────────────────────────────┐

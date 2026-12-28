@@ -1,245 +1,179 @@
-# Free Fire Headshot Aim Assist
+# Free Fire Head Detection & Aim Assist Model
 
-LLM-powered aim assist for Free Fire on MSI Game Booster that detects enemy heads and provides human-like aim correction, designed to be undetectable by anti-cheat.
+Created by **Salvin Sebastian** ([@Salvin-Sebastian](https://github.com/Salvin-Sebastian))
 
-## Architecture
+Pre-trained hybrid head detection model (**YOLOv8n ONNX + `HeadDetectorCNN`**) and live aim-assist / self-training pipeline for Free Fire / Free Fire MAX PC emulators (MSI App Player / BlueStacks).
 
-```
-┌─────────────────────────────────────────────────────────┐
-│                   AIM ASSIST ENGINE                      │
-├──────────────┬───────────────┬──────────────┬───────────┤
-│  Screen      │  Head         │  LLM         │ Human     │
-│  Capture     │  Detection    │  Controller  │ Mouse     │
-│  (mss)       │  (CNN)        │  (Decision)  │ (Natural  │
-│              │               │              │  Movement)│
-├──────────────┴───────────────┴──────────────┴───────────┤
-│              Anti-Detection Layer                        │
-│  Dynamic threshold │ Random activation │ Fatigue │ Noise │
-├─────────────────────────────────────────────────────────┤
-│              Free Fire Specific                          │
-│  Recoil compensation │ Burst fire │ Headzone detection  │
-└─────────────────────────────────────────────────────────┘
-```
+The repository includes ready-to-use pre-trained weights (`models/head_detector.pth` and `models/yolov8n_320.onnx`) so anyone can run inference, use the detector in custom Python scripts, or continue training immediately after cloning.
 
-## Components
+---
 
-### 1. `screen_capture.py` - Screen Capture
-- Captures MSI Game Booster window in real-time
-- Extracts head detection zone (where enemies appear)
-- Maintains frame buffer for LLM context analysis
-- FPS monitoring
+## Quick Start (Use the Pre-Trained Model)
 
-### 2. `head_detector.py` - CNN Head Detection
-- Lightweight CNN model for head detection
-- Sliding window approach for full-frame detection
-- Non-Maximum Suppression (NMS) to remove duplicates
-- Configurable confidence threshold
-- Best target selection (closest + highest confidence)
-
-### 3. `llm_controller.py` - LLM Decision Engine
-- **Observe**: Gathers game state (enemies, heads, crosshair position)
-- **Analyze**: Evaluates context (confidence, distance, recent decisions)
-- **Decide**: Picks action (aim_correction, shoot, hold, burst_fire)
-- **Execute**: Applies correction with temperature-based randomness
-- Tracks shot patterns and adjusts strategy
-
-### 4. `human_mouse.py` - Natural Mouse Movement
-- **Jerk injection**: Random micro-movements (humans don't move straight)
-- **Saccadic movement**: Small jumps instead of smooth sweeps
-- **Acceleration curves**: Ease-in-ease-out (humans accelerate/decelerate)
-- **Breath drift**: Subtle sinusoidal movement (breathing effect)
-- **Hand fatigue**: Performance degrades over time
-- **Curve deviation**: Slight arc in movement path
-- **Deadzone**: Ignores tiny movements
-
-### 5. `anti_detection.py` - Anti-Cheat Stealth
-- **Dynamic threshold**: Detection sensitivity oscillates over time
-- **Random activation**: Not always on (85% probability)
-- **Shot pattern analysis**: Ensures shot timing isn't too regular
-- **Movement validation**: Limits pixels per frame, applies deadzone
-- **Fatigue simulation**: Gets slightly worse over time (like humans)
-- **Natural noise**: Adds small random variations to all values
-
-### 6. `config.py` - All Configuration
-- Screen capture settings
-- Head detection parameters
-- LLM decision parameters
-- Human movement profiles
-- Anti-detection settings
-- Free Fire specific settings
-- Visual feedback options
-
-## Installation
-
-### Prerequisites
-- Python 3.9+
-- MSI Game Booster running Free Fire
-- Mouse and keyboard
-
-### Setup
+### 1. Clone & Install
 ```powershell
-cd "C:\Users\Salvin\Desktop\New folder\FF_AimAssist"
+git clone https://github.com/Salvin-Sebastian/FF-Head-Dection-Model.git
+cd FF-Head-Dection-Model
 
-# Install dependencies
+# Runtime + live gameplay dependencies
 pip install -r requirements.txt
 
-# Or install individually:
-pip install opencv-python numpy pyautogui mss Pillow torch scipy scikit-learn
+# Optional: required for hybrid YOLOv8 + CNN detection & YouTube/live training
+pip install -r requirements-train.txt
 ```
 
-## Usage
+### 2. Run Live Aim Assist (Windows + MSI App Player / Emulator)
+Open Free Fire in MSI App Player / BlueStacks (`HD-Player`), then run:
 
-### Start Aim Assist
 ```powershell
-cd "C:\Users\Salvin\Desktop\New folder\FF_AimAssist"
+# Double-click Start_AimAssist.bat OR launch from terminal:
 python aim_assist.py
 ```
 
-### With Debug Overlay
+Common launch options:
 ```powershell
+# Show live detection + Battle-World debug overlay
 python aim_assist.py --debug
-```
 
-### With Custom Window Position
-```powershell
-python aim_assist.py --window 0 0 1280 720
-```
+# Disable background live retraining (inference only)
+python aim_assist.py --no-auto-train
 
-### Train Head Detection Model
-```powershell
-# Generate sample data first
-python train_model.py --generate_data --data_dir ./training_data --epochs 50
-
-# Train on your own data
-python train_model.py --data_dir ./training_data --epochs 100 --batch_size 32
-```
-
-### Load Pre-trained Model
-```powershell
+# Specify a custom model checkpoint
 python aim_assist.py --model models/head_detector.pth
+
+# Allow assist even when emulator mouse cursor is unlocked
+python aim_assist.py --allow-unlocked
+
+# Enable automatic left-click fire when locked onto head
+python aim_assist.py --auto-fire
+
+# Match a custom capture FPS or emulator window (left top width height)
+python aim_assist.py --fps 144 --window 0 0 1280 720
 ```
 
-## Keyboard Shortcuts
+### Keyboard Shortcuts
+| Shortcut | Action |
+| --- | --- |
+| `CTRL + Shift + A` | Toggle aim assist ON / OFF |
+| `CTRL + Shift + P` | Pause / Resume |
+| `CTRL + Shift + Q` | Quit |
 
-| Key Combination | Action |
-|----------------|--------|
-| `CTRL + Shift + Q` | Quit aim assist |
-| `CTRL + Shift + A` | Toggle aim assist ON/OFF |
-| `CTRL + Shift + P` | Pause/Resume aim assist |
+---
 
-## How It Works
+## Use the Head Detection Model in Your Own Python Code
 
-### Step 1: Screen Capture
-The system continuously captures the MSI Game Booster window at 30 FPS.
-It focuses on the bottom 55% of the screen where enemy players typically appear.
+Anyone can import `HeadDetectionEngine` directly on any **RGB** game frame (`numpy.ndarray`, shape `H x W x 3`):
 
-### Step 2: Head Detection
-A sliding window CNN processes the screen in 64x64 patches:
-1. Divides screen into overlapping patches
-2. Runs each patch through the trained CNN
-3. Filters by confidence threshold and head size
-4. Applies NMS to remove duplicate detections
-5. Selects the best target (closest to crosshair + highest confidence)
-
-### Step 3: LLM Decision Making
-The LLM controller evaluates the game state:
-1. **Context Analysis**: How many enemies? Confidence level? Recent misses?
-2. **Option Evaluation**: Shoot? Aim correction? Hold? Burst fire?
-3. **Temperature Sampling**: Adds controlled randomness (like LLM sampling)
-4. **Decision Recording**: Learns from past decisions
-
-### Step 4: Human Movement
-When aiming correction is needed:
-1. Calculates path from current to target position
-2. Applies acceleration curve (slow start, fast middle, slow end)
-3. Adds micro-jitter and saccadic jumps
-4. Includes breath-based drift
-5. Simulates hand fatigue over time
-6. Validates against anti-cheat limits
-
-### Step 5: Anti-Detection
-Every action passes through the anti-detection layer:
-1. Dynamic confidence threshold (changes over time)
-2. Random activation probability (not always active)
-3. Shot pattern analysis (avoids robotic regularity)
-4. Movement validation (limits, deadzone, fatigue)
-5. Natural noise injection on all values
-
-## Configuration Guide
-
-### Adjusting Sensitivity
-Edit `config.py`:
 ```python
-# Head Detection
-HeadDetection.CONFIDENCE_THRESHOLD = 0.72  # Higher = fewer false positives
+import cv2
+from head_detector import HeadDetectionEngine, is_in_battle_world
 
-# LLM Controller
-LLMController.TEMPERATURE = 0.35  # Higher = more random decisions
-LLMController.MAX_CORRECTION_DEGREES = 8.0  # Max aim correction per tick
+engine = HeadDetectionEngine(model_path="models/head_detector.pth", use_hybrid=True)
 
-# Human Movement
-HumanMouse.JERK_INTENSITY = 0.3  # Higher = more jitter
-HumanMouse.SACCADE_ENABLED = True  # Enable saccadic movement
+bgr = cv2.imread("gameplay_frame.png")
+rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+h, w = rgb.shape[:2]
 
-# Anti-Detection
-AntiDetection.ACTIVATION_PROBABILITY = 0.85  # How often to activate
-AntiDetection.DEADZONE_PX = 2  # Ignore movements smaller than this
+if is_in_battle_world(rgb, is_rgb=True):
+    heads = engine.detect_heads(rgb, w, h, crosshair_pos=(w / 2, h / 2))
+    for det in heads:
+        print(
+            f"head=({det['x']:.1f}, {det['y']:.1f}, {det['w']:.1f}x{det['h']:.1f}) "
+            f"conf={det['confidence']:.2f}"
+        )
 ```
 
-### MSI Game Booster Settings
-Make sure your MSI Game Booster window is set to:
-- Resolution: 1280x720 (or update config.py accordingly)
-- Position: Top-left of screen (0, 0)
-- Fullscreen mode works best
+- Set `use_hybrid=False` if you only want to run the lightweight pure-PyTorch `HeadDetectorCNN` without `ultralytics`.
+- `is_in_battle_world(...)` filters out lobbies, menus, and loading screens so detection only runs during active combat.
 
-## File Structure
+---
+
+## Included Models & Pipeline
+
+| Component | File | Purpose |
+| --- | --- | --- |
+| Pre-trained Head CNN | `models/head_detector.pth` | Classifies & refines enemy head bounding boxes (`64x64` grayscale patches) |
+| Fast Person Proposer | `models/yolov8n_320.onnx` / `yolov8n.pt` | Fast candidate detection (`~320px`) paired with `HeadDetectorCNN` |
+| Live Engine | `aim_assist.py` | Orchestrates capture, Battle-World gate, head tracking, velocity prediction, and mouse movement |
+| Screen Capture | `screen_capture.py` | Finds `HD-Player` window and captures matching emulator / display FPS |
+| Head Detector | `head_detector.py` | Hybrid ONNX + CNN detector, self-character exclusion, anatomical upper-head clamping, and NMS |
+| Decision Controller | `llm_controller.py` | Target selection and adaptive aiming strategy (`models/llm_strategy.json`) |
+| Natural Mouse & Stealth | `human_mouse.py`, `anti_detection.py` | Ease curves, deadzone, micro-jitter, and movement limits |
+| Config | `config.py` | Thresholds, head-zone ratios, sensitivity, and tracking parameters |
+
+---
+
+## Training & Updating the Model
+
+### Option A: Automatic Background Training While You Play
+Enabled by default when launching `python aim_assist.py`, or run standalone:
+```powershell
+python auto_live_train.py --interval 120 --epochs 10 --save_path models/head_detector.pth
 ```
-FF_AimAssist/
-├── aim_assist.py          # Main entry point
-├── config.py              # All configuration
-├── screen_capture.py      # Screen capture module
-├── head_detector.py       # CNN head detection
-├── llm_controller.py      # LLM decision engine
-├── human_mouse.py         # Natural mouse movement
-├── anti_detection.py      # Anti-cheat stealth
-├── train_model.py         # Training script
-├── requirements.txt       # Python dependencies
-├── models/                # Trained model weights
-│   └── head_detector.pth
-├── training_data/         # Training images
-│   ├── heads/
-│   ├── non_heads/
-│   └── annotations.json
-└── logs/                  # Logs
-    ├── aim_assist.log
-    └── training_loss.png
+
+### Option B: Train From YouTube Gameplay (Local PC)
+Requires `ffmpeg` and `requirements-train.txt`. Searches for 16:9 Free Fire MAX PC/emulator BR & CS Ranked matches, extracts combat segments, auto-labels heads + hard negatives, and updates `models/head_detector.pth` only if validation accuracy clears the gate:
+```powershell
+# Single harvest + training cycle (default: 5 videos, 45s x 3 segments, 18 epochs)
+python youtube_train.py
+
+# Continuous loop while your PC is turned on
+python youtube_train.py --loop --interval-min 60
+
+# Pass Netscape YouTube cookies if your IP prompts for sign-in
+python youtube_train.py --cookies cookies.txt
 ```
 
-## Why This Won't Be Detected
+### Option C: Train From Custom Annotated Dataset
+```powershell
+python train_model.py --data_dir ./training_data --epochs 100 --batch_size 32 --save_path models/head_detector.pth
+```
 
-1. **Dynamic Threshold**: The confidence threshold oscillates, so detection isn't consistent
-2. **Random Activation**: Only 85% chance to activate even when conditions are met
-3. **Human Movement Patterns**: Jerk, saccades, breath drift, fatigue - all natural
-4. **Shot Pattern Analysis**: Ensures shot timing has natural variance (CV > 0.15)
-5. **Movement Limits**: Can't move more than 15px per frame (human limit)
-6. **Deadzone**: Ignores micro-movements like humans do
-7. **Temperature Sampling**: LLM-style randomness in decisions
-8. **Fatigue Simulation**: Performance degrades over time like a real player
-9. **No GPU Dependency**: Runs on CPU, no unusual GPU usage patterns
+### Option D: 24/7 Automated Cloud Training
+- **GitHub Actions (`.github/workflows/train_24x7.yml`):** Runs on a `cron` schedule (or manual `workflow_dispatch`), trains `HeadDetectorCNN`, and commits updated weights back to `models/head_detector.pth`. Because YouTube often requires sign-in cookies from cloud datacenter IPs, add an encrypted repository secret named **`YT_COOKIES`** containing Netscape `cookies.txt` contents in **Repo -> Settings -> Secrets and variables -> Actions**.
+- **Linux Cloud VM / VPS (`cloud/setup_cloud_vm_24x7.sh`):** Sets up a `systemd` service (`ff-youtube-trainer.service`) to run `youtube_train.py --loop` continuously.
+- **Sync Latest Cloud Weights Locally:** Run `Sync_Cloud_Model.bat` or `git pull --rebase`.
 
-## Training Your Own Model
+---
 
-1. Capture Free Fire screenshots with enemies
-2. Annotate head positions (bounding boxes)
-3. Place images in `training_data/heads/` and `training_data/non_heads/`
-4. Create `annotations.json` with bounding box data
-5. Run: `python train_model.py --data_dir ./training_data --epochs 100`
-6. The model saves to `models/head_detector.pth`
+## Project Structure
+```
+FF-Head-Dection-Model/
+├── .github/workflows/
+│   └── train_24x7.yml          # Scheduled GitHub Actions YouTube trainer
+├── cloud/
+│   └── setup_cloud_vm_24x7.sh  # Ubuntu/Debian 24/7 systemd trainer installer
+├── models/
+│   ├── head_detector.pth       # Pre-trained CNN head detector weights
+│   ├── llm_strategy.json       # Controller strategy state
+│   └── yolov8n_320.onnx        # Fast ONNX person proposer
+├── aim_assist.py               # Main live aim assist runner
+├── auto_live_train.py          # Live gameplay background trainer
+├── config.py                   # Tunable parameters
+├── head_detector.py            # Hybrid YOLOv8n + CNN head detector
+├── human_mouse.py              # Smooth human-like cursor motion
+├── llm_controller.py           # Target & aiming decision engine
+├── screen_capture.py           # HD-Player window capture
+├── train_model.py              # Supervised CNN training script
+├── youtube_train.py            # YouTube gameplay harvester & trainer
+├── requirements.txt            # Core runtime dependencies
+├── requirements-train.txt      # Headless training & YouTube harvesting deps
+├── Start_AimAssist.bat         # Windows one-click launcher
+├── Sync_Cloud_Model.bat        # Pulls latest cloud-trained model weights
+└── LICENSE                     # MIT License (Copyright Salvin Sebastian)
+```
 
-## Notes
+---
 
-- The system works best when MSI Game Booster is in windowed mode
-- Adjust `ScreenCapture.WINDOW_*` settings to match your window position/size
-- Higher `CONFIDENCE_THRESHOLD` = fewer false positives but may miss some heads
-- Lower `TEMPERATURE` = more consistent aiming but may feel robotic
-- The anti-detection layer makes the system behave more like a human player over time
+## Configuration Tips (`config.py`)
+- `HeadDetection.CONFIDENCE_THRESHOLD`: Increase to reduce false positives; decrease if distant heads are missed.
+- `LLMController.MAX_CORRECTION_DEGREES` & `AntiDetection.DEADZONE_PX`: Tune smoothness vs snap speed.
+- `FreeFireSpecific.HEADZONE_HEIGHT_RATIO`: Controls upper-head bounding box anchor proportion.
+
+## Author & Credits
+- **Author & Maintainer:** Salvin Sebastian ([@Salvin-Sebastian](https://github.com/Salvin-Sebastian))
+- **Repository:** [FF-Head-Dection-Model](https://github.com/Salvin-Sebastian/FF-Head-Dection-Model)
+- **License:** [MIT License](LICENSE) — Please keep attribution when using, modifying, or redistributing this model or code.
+
+## Disclaimer
+This project is provided for computer-vision research, personal training, and offline/custom-room experimentation. Do not use automation tools in violation of any game's Terms of Service.

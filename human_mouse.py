@@ -1,5 +1,6 @@
 """
 Human-Like Mouse Movement Module
+Author: Salvin Sebastian (https://github.com/Salvin-Sebastian)
 Mimics natural human hand movements to avoid detection by anti-cheat
 
 Techniques used:

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Author: Salvin Sebastian (https://github.com/Salvin-Sebastian)
 # Sets up 24/7 background YouTube harvesting & HeadDetectorCNN training on any Ubuntu/Debian Cloud VM
 # (Oracle Cloud Free Tier, Google Cloud VM, AWS EC2, or VPS) so training continues while your laptop is OFF.
 #

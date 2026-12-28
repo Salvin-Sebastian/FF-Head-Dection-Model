@@ -2,6 +2,7 @@
 Screen Capture Module for MSI Game Booster / BlueStacks (HD-Player) + Free Fire
 Automatically locates and captures ONLY the HD-Player emulator viewport,
 preventing desktop/terminal/training UI windows from appearing in training or inference.
+Author: Salvin Sebastian (https://github.com/Salvin-Sebastian)
 """
 import ctypes
 import ctypes.wintypes as wt

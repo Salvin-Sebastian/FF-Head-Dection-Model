@@ -1,6 +1,7 @@
 """
 Automated Background Live-Gameplay Training for Free Fire Head Detection
 ========================================================================
+Author: Salvin Sebastian (https://github.com/Salvin-Sebastian)
 Continuously watches live gameplay in the background with ZERO manual
 screenshots or box drawing:
 1. Pretrained YOLOv8 + FreeFire headzone geometry proposes enemy head boxes.

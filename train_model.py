@@ -1,6 +1,7 @@
 """
 Training Script for Free Fire Head Detection Model
 Trains the CNN head detector on Free Fire gameplay screenshots
+Author: Salvin Sebastian (https://github.com/Salvin-Sebastian)
 
 Usage:
     python train_model.py --data_dir ./training_data --epochs 50 --batch_size 32

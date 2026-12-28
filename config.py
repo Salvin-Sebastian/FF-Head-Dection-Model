@@ -1,6 +1,7 @@
 """
 Configuration for Free Fire Headshot Aim Assist
 All settings tuned for MSI Game Booster emulator + Free Fire
+Author: Salvin Sebastian (https://github.com/Salvin-Sebastian)
 """
 
 # ==================== SCREEN CAPTURE ====================

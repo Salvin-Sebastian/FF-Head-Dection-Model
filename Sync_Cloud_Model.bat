@@ -1,4 +1,5 @@
 @echo off
+REM Author: Salvin Sebastian (https://github.com/Salvin-Sebastian)
 cd /d "%~dp0"
 echo === Pulling latest 24/7 cloud-trained model weights ===
 git pull --rebase

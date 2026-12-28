@@ -2,6 +2,7 @@
 Head Detection Model for Free Fire
 CNN-based model trained to detect enemy heads in Free Fire gameplay
 Uses a lightweight architecture for real-time inference on MSI Game Booster
+Author: Salvin Sebastian (https://github.com/Salvin-Sebastian)
 """
 import logging
 import os

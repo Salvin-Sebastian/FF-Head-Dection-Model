@@ -1,5 +1,6 @@
 """
 LLM-Based Aim Controller for Free Fire
+Author: Salvin Sebastian (https://github.com/Salvin-Sebastian)
 Uses a lightweight decision engine (LLM-style) to determine:
 - When to activate aim assist
 - How much to correct the aim

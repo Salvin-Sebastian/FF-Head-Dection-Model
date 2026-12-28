@@ -1,5 +1,6 @@
 """
 Anti-Detection Module for Free Fire Aim Assist
+Author: Salvin Sebastian (https://github.com/Salvin-Sebastian)
 Multiple layers of stealth to avoid detection by Free Fire's anti-cheat
 
 Strategies:

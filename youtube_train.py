@@ -1,6 +1,7 @@
 """
 Automated YouTube Free Fire MAX PC Gameplay Harvester & Trainer
 ================================================================
+Author: Salvin Sebastian (https://github.com/Salvin-Sebastian)
 Searches YouTube for unedited 16:9 Free Fire MAX PC/emulator gameplay videos,
 downloads focused 720p combat segments, extracts diverse frames, auto-labels
 enemy heads + hard negatives (self-character head, enemy chest, background props),
@@ -86,13 +87,17 @@ def _is_clean_pc_gameplay(entry: dict) -> bool:
     return True
 
 
-def search_gameplay_videos(queries: list, max_candidates: int = 12) -> list:
+def search_gameplay_videos(
+    queries: list, max_candidates: int = 12, cookies_file: str = None
+) -> list:
     """Search YouTube via yt-dlp without downloading and return clean PC gameplay entries."""
     import yt_dlp
 
     found = []
     seen_ids = set()
     opts = {"quiet": True, "extract_flat": True, "skip_download": True}
+    if cookies_file and os.path.isfile(cookies_file):
+        opts["cookiefile"] = cookies_file
     with yt_dlp.YoutubeDL(opts) as ydl:
         for query in queries:
             try:
@@ -116,7 +121,12 @@ def search_gameplay_videos(queries: list, max_candidates: int = 12) -> list:
 
 
 def download_gameplay_segments(
-    video: dict, out_dir: str, clip_seconds: int = 60, segments_per_video: int = 3
+    video: dict,
+    out_dir: str,
+    clip_seconds: int = 60,
+    segments_per_video: int = 3,
+    cookies_file: str = None,
+    status_out: dict = None,
 ) -> list:
     """
     Download multiple 720p landscape combat slices across a long BR/CS Ranked video
@@ -130,6 +140,9 @@ def download_gameplay_segments(
         fractions = [0.22, 0.65]
     else:
         fractions = [0.18, 0.48, 0.78]
+
+    if status_out is not None:
+        status_out["auth_blocked"] = False
 
     paths = []
     for seg_i, frac in enumerate(fractions[:max(1, segments_per_video)]):
@@ -147,6 +160,10 @@ def download_gameplay_segments(
             "-m",
             "yt_dlp",
             "--no-playlist",
+        ]
+        if cookies_file and os.path.isfile(cookies_file):
+            cmd.extend(["--cookies", cookies_file])
+        cmd.extend([
             "--download-sections",
             section,
             "-f",
@@ -154,7 +171,7 @@ def download_gameplay_segments(
             "-o",
             out_path,
             video["url"],
-        ]
+        ])
         logger.info(f"Downloading {vid} seg {seg_i+1}/{len(fractions)} ({section}): {video['title'][:60]}")
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         if res.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 100_000:
@@ -166,9 +183,18 @@ def download_gameplay_segments(
                         os.remove(p)
                     except OSError:
                         pass
-            logger.warning(f"Failed downloading {vid} seg {seg_i+1}: {(res.stderr or res.stdout)[-200:]}")
+            err_msg = (res.stderr or res.stdout or "").strip()
+            err_low = err_msg.lower()
+            if "not a bot" in err_low or "--cookies" in err_low or "sign in" in err_low:
+                if status_out is not None:
+                    status_out["auth_blocked"] = True
+                logger.warning(
+                    f"YouTube blocked {vid} seg {seg_i+1} without cookies (--cookies / YT_COOKIES secret required from this IP)."
+                )
+            else:
+                logger.warning(f"Failed downloading {vid} seg {seg_i+1}: {err_msg[-200:]}")
             if not paths:
-                break  # Skip rest of segments if first segment fails (e.g. 403)
+                break  # Skip rest of segments if first segment fails (e.g. 403 / cookie check)
     return paths
 
 
@@ -396,17 +422,19 @@ def _build_combined_samples(yt_dir: str, live_dir: str, max_live_frames: int = 1
 
 def run_youtube_training_cycle(
     queries: list = None,
-    max_videos: int = 4,
-    clip_seconds: int = 60,
+    max_videos: int = 5,
+    clip_seconds: int = 45,
     segments_per_video: int = 3,
-    epochs: int = 25,
+    epochs: int = 18,
     batch_size: int = 16,
     save_path: str = "models/head_detector.pth",
     yt_dir: str = "training_data/youtube",
     live_dir: str = "training_data/auto_live",
     keep_videos: bool = False,
     min_val_acc: float = 0.80,
-    max_stored_frames: int = 260,
+    max_stored_frames: int = 320,
+    cookies_file: str = None,
+    require_new_videos: bool = False,
 ) -> dict:
     """Harvest new YouTube Free Fire PC gameplay videos and train HeadDetectorCNN."""
     from ultralytics import YOLO
@@ -432,7 +460,7 @@ def run_youtube_training_cycle(
             processed_ids = set()
 
     queries = queries or DEFAULT_QUERIES
-    candidates = search_gameplay_videos(queries, max_candidates=6)
+    candidates = search_gameplay_videos(queries, max_candidates=12, cookies_file=cookies_file)
     # Prefer long full-map BR Ranked / CS Ranked matches first
     candidates.sort(key=lambda c: c.get("duration", 0), reverse=True)
     new_candidates = [c for c in candidates if c["id"] not in processed_ids]
@@ -442,17 +470,34 @@ def run_youtube_training_cycle(
     total_new_frames = 0
     total_new_anns = 0
     harvested_videos = 0
+    consecutive_auth_blocks = 0
+    auth_blocked = False
 
     try:
         for vid_info in new_candidates:
             if harvested_videos >= max_videos:
                 break
+            dl_status = {}
             vpaths = download_gameplay_segments(
-                vid_info, tmp_dir, clip_seconds=clip_seconds, segments_per_video=segments_per_video
+                vid_info,
+                tmp_dir,
+                clip_seconds=clip_seconds,
+                segments_per_video=segments_per_video,
+                cookies_file=cookies_file,
+                status_out=dl_status,
             )
             if not vpaths:
-                processed_ids.add(vid_info["id"])
+                if dl_status.get("auth_blocked"):
+                    auth_blocked = True
+                    consecutive_auth_blocks += 1
+                    if consecutive_auth_blocks >= 2:
+                        logger.error(
+                            "Stopping downloads early: YouTube is gating this IP with a bot/cookies check. "
+                            "Add a YT_COOKIES secret in GitHub Actions or run youtube_train.py locally."
+                        )
+                        break
                 continue
+            consecutive_auth_blocks = 0
             vid_frames = 0
             vid_heads = 0
             for seg_i, vpath in enumerate(vpaths):
@@ -501,6 +546,19 @@ def run_youtube_training_cycle(
         json.dump(existing_anns, f, indent=2)
     with open(proc_path, "w") as f:
         json.dump(sorted(processed_ids), f, indent=2)
+
+    if require_new_videos and harvested_videos == 0:
+        logger.warning(
+            "Skipping training: 0 new YouTube videos downloaded this run%s.",
+            " (YouTube cookies required on cloud IP)" if auth_blocked else "",
+        )
+        return {
+            "new_videos": 0,
+            "new_frames": 0,
+            "new_anns": 0,
+            "trained": False,
+            "auth_blocked": auth_blocked,
+        }
 
     train_samples, val_samples = _build_combined_samples(yt_dir, live_dir)
     if len(train_samples) < 16 or len(val_samples) < 8:
@@ -567,13 +625,19 @@ def run_youtube_training_cycle(
 def main():
     parser = argparse.ArgumentParser(description="Harvest YouTube Free Fire MAX PC gameplay and train HeadDetectorCNN")
     parser.add_argument("--query", type=str, action="append", help="Custom YouTube search query (can repeat)")
-    parser.add_argument("--max-videos", type=int, default=4, help="New YouTube videos per cycle")
-    parser.add_argument("--clip-seconds", type=int, default=60, help="Seconds per segment slice")
+    parser.add_argument("--max-videos", type=int, default=5, help="New YouTube videos per cycle")
+    parser.add_argument("--clip-seconds", type=int, default=45, help="Seconds per segment slice")
     parser.add_argument("--segments-per-video", type=int, default=3, help="Segments sampled across early/mid/late game")
-    parser.add_argument("--epochs", type=int, default=25, help="Training epochs per cycle")
+    parser.add_argument("--epochs", type=int, default=18, help="Training epochs per cycle")
     parser.add_argument("--batch-size", type=int, default=16, help="Training batch size")
-    parser.add_argument("--max-stored-frames", type=int, default=260, help="Max rolling YouTube frames kept on disk")
+    parser.add_argument("--max-stored-frames", type=int, default=320, help="Max rolling YouTube frames kept on disk")
     parser.add_argument("--save-path", type=str, default="models/head_detector.pth", help="Target model weights path")
+    parser.add_argument("--cookies", type=str, default=None, help="Path to Netscape cookies.txt for yt-dlp")
+    parser.add_argument(
+        "--require-new-videos",
+        action="store_true",
+        help="Skip training if 0 new YouTube videos were downloaded",
+    )
     parser.add_argument("--keep-videos", action="store_true", help="Keep downloaded temporary mp4 clips")
     parser.add_argument("--loop", action="store_true", help="Run continuously while machine is powered on")
     parser.add_argument("--interval-min", type=int, default=60, help="Minutes to wait between cycles in --loop mode")
@@ -590,6 +654,8 @@ def main():
             save_path=args.save_path,
             keep_videos=args.keep_videos,
             max_stored_frames=args.max_stored_frames,
+            cookies_file=args.cookies,
+            require_new_videos=args.require_new_videos,
         )
         logger.info(f"YouTube training cycle summary: {res}")
         if not args.loop:
