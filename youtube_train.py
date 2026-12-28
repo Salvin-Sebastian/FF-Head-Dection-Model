@@ -17,6 +17,7 @@ import argparse
 import json
 import logging
 import os
+import platform
 import random
 import re
 import shutil
@@ -25,6 +26,9 @@ import sys
 import tempfile
 import time
 from datetime import datetime, timedelta, timezone
+
+if platform.system() == "Android" or "com.termux" in sys.prefix:
+    os.environ.setdefault("YOLO_CONFIG_DIR", os.path.expanduser("~/.config"))
 
 import cv2
 import numpy as np

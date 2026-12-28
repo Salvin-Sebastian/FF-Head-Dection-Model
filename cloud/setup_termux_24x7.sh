@@ -19,12 +19,15 @@ pkg update -y
 pkg upgrade -y
 pkg install -y x11-repo tur-repo
 pkg update -y
-pkg install -y python ffmpeg git nodejs python-numpy python-pillow opencv-python python-torch python-torchvision
+pkg install -y python ffmpeg git nodejs dbus python-numpy python-pillow opencv-python python-torch python-torchvision
 
 echo "=== Installing Python harvester dependencies ==="
 pip install --upgrade pip
-pip install "yt-dlp[default]>=2025.11.12" requests pyyaml tqdm psutil matplotlib
+pip install "yt-dlp[default]>=2025.11.12" requests pyyaml tqdm
 pip install --no-deps ultralytics ultralytics-thop
+
+export YOLO_CONFIG_DIR="$HOME/.config"
+export LD_LIBRARY_PATH="${PREFIX:-/data/data/com.termux/files/usr}/lib:${LD_LIBRARY_PATH:-}"
 
 # Copy cookies pushed via ADB if present and not yet copied into repo
 STAGED_COOKIES="/sdcard/Download/FF_AimAssist_Setup/cookies.txt"
