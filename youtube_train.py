@@ -59,6 +59,14 @@ _SKIP_TITLE_KEYWORDS = (
     "velocity",
     "status",
     "edit",
+    "bgmi",
+    "pubg",
+    "codm",
+    "cod mobile",
+    "call of duty",
+    "valorant",
+    "fortnite",
+    "apex",
 )
 
 DEFAULT_QUERIES = [

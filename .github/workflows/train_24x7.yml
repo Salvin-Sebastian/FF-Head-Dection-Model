@@ -23,11 +23,11 @@ on:
       max_videos:
         description: "Number of new YouTube gameplay clips per run"
         required: false
-        default: "8"
+        default: "12"
       epochs:
         description: "Training epochs per run"
         required: false
-        default: "28"
+        default: "50"
 
 permissions:
   contents: write
@@ -40,7 +40,7 @@ jobs:
   train:
     if: github.event_name != 'push' || github.actor != 'github-actions[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 55
 
     steps:
       - name: Checkout repository
@@ -95,14 +95,14 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           TRAIN_MODE: ${{ github.event.inputs.train_mode || 'harvest_and_train' }}
-          MAX_VIDEOS: ${{ github.event.inputs.max_videos || '8' }}
-          EPOCHS: ${{ github.event.inputs.epochs || '28' }}
+          MAX_VIDEOS: ${{ github.event.inputs.max_videos || '12' }}
+          EPOCHS: ${{ github.event.inputs.epochs || '50' }}
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
           YT_PROXY: ${{ secrets.YT_PROXY }}
         run: |
-          if [ "$EVENT_NAME" = "push" ] || [ "$TRAIN_MODE" = "train_existing_only" ]; then
+          if [ "$EVENT_NAME" = "push" ] || [ "$TRAIN_MODE" = 'train_existing_only' ]; then
             echo "Running offline cloud training on committed training_data/ (--skip-download)."
-            python youtube_train.py --skip-download --epochs "$EPOCHS" --max-stored-frames 480
+            python youtube_train.py --skip-download --epochs "$EPOCHS" --max-stored-frames 700
             exit 0
           fi
 
@@ -125,12 +125,12 @@ jobs:
           fi
 
           if [ "$TRAIN_MODE" = "harvest_or_fallback" ]; then
-            python youtube_train.py $COOKIE_ARGS $PROXY_ARGS --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 480
+            python youtube_train.py $COOKIE_ARGS $PROXY_ARGS --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 700
           elif [ "$EVENT_NAME" = "schedule" ] && [ -z "$YT_PROXY" ]; then
             # On scheduled GitHub-hosted runs without YT_PROXY, skip cleanly if YouTube gates shared IPs
-            python youtube_train.py $COOKIE_ARGS --require-new-videos --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 480
+            python youtube_train.py $COOKIE_ARGS --require-new-videos --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 700
           else
-            python youtube_train.py $COOKIE_ARGS $PROXY_ARGS --require-new-videos --fail-on-auth-block --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 480
+            python youtube_train.py $COOKIE_ARGS $PROXY_ARGS --require-new-videos --fail-on-auth-block --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 700
           fi
 
       - name: Commit updated model & logs
