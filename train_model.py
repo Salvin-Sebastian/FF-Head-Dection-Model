@@ -153,8 +153,9 @@ class FreeFireHeadDataset(Dataset):
         y2 = max(0.0, min(float(h), (float(y) + float(bh)) * h))
         return x1, y1, x2, y2
 
-    def _sample_jittered_head_patch(self, img, bbox):
+    def _sample_jittered_head_patch(self, img, bbox, rng=None):
         """Crop a square patch containing the head at varied position/scale, returning patch & patch-relative bbox."""
+        r = rng if rng is not None else np.random
         h, w = img.shape[:2]
         x1, y1, x2, y2 = self._clamp_bbox(bbox, w, h)
         if x2 <= x1 or y2 <= y1:
@@ -164,13 +165,13 @@ class FreeFireHeadDataset(Dataset):
         bh = y2 - y1
         head_size = max(bw, bh, 16.0)
         # Match sliding-window scale: head typically spans 25%-85% of the 64x64 patch
-        crop_size = int(min(min(w, h), max(64.0, head_size * np.random.uniform(1.2, 2.8))))
+        crop_size = int(min(min(w, h), max(64.0, head_size * float(r.uniform(1.2, 2.8)))))
 
         cx = (x1 + x2) * 0.5
         cy = (y1 + y2) * 0.5
         max_shift = max(0.0, (crop_size - head_size) * 0.4)
-        crop_cx = cx + np.random.uniform(-max_shift, max_shift)
-        crop_cy = cy + np.random.uniform(-max_shift, max_shift)
+        crop_cx = cx + float(r.uniform(-max_shift, max_shift))
+        crop_cy = cy + float(r.uniform(-max_shift, max_shift))
 
         px1 = int(max(0, min(w - crop_size, crop_cx - crop_size * 0.5)))
         py1 = int(max(0, min(h - crop_size, crop_cy - crop_size * 0.5)))
@@ -191,15 +192,16 @@ class FreeFireHeadDataset(Dataset):
         patch = cv2.resize(patch, (64, 64))
         return patch, [rel_x1, rel_y1, rel_x2 - rel_x1, rel_y2 - rel_y1]
 
-    def _sample_background_patch(self, img, avoid_bbox):
+    def _sample_background_patch(self, img, avoid_bbox, rng=None):
         """Sample a 64x64 (or scaled) negative patch that does not overlap the head box."""
+        r = rng if rng is not None else np.random
         h, w = img.shape[:2]
         ax1, ay1, ax2, ay2 = self._clamp_bbox(avoid_bbox, w, h)
-        crop_size = min(w, h, np.random.choice([64, 96, 128]))
+        crop_size = min(w, h, int(r.choice([64, 96, 128])))
 
         for _ in range(15):
-            px1 = int(np.random.randint(0, max(1, w - crop_size + 1)))
-            py1 = int(np.random.randint(0, max(1, h - crop_size + 1)))
+            px1 = int(r.integers(0, max(1, w - crop_size + 1))) if rng is not None else int(np.random.randint(0, max(1, w - crop_size + 1)))
+            py1 = int(r.integers(0, max(1, h - crop_size + 1))) if rng is not None else int(np.random.randint(0, max(1, h - crop_size + 1)))
             px2 = px1 + crop_size
             py2 = py1 + crop_size
             # Require zero intersection with annotated head
@@ -227,14 +229,15 @@ class FreeFireHeadDataset(Dataset):
 
         mode = sample.get("mode", "direct_patch")
         label_val = float(sample["label"])
+        crop_rng = None if self.augment else np.random.default_rng(1337 + idx)
 
         if mode == "jittered_head_crop":
-            patch, rel_bbox = self._sample_jittered_head_patch(img, sample["bbox"])
+            patch, rel_bbox = self._sample_jittered_head_patch(img, sample["bbox"], rng=crop_rng)
         elif mode == "hard_negative_crop":
-            patch, _ = self._sample_jittered_head_patch(img, sample["bbox"])
+            patch, _ = self._sample_jittered_head_patch(img, sample["bbox"], rng=crop_rng)
             rel_bbox = [0.0, 0.0, 0.0, 0.0]
         elif mode == "background_crop":
-            patch = self._sample_background_patch(img, sample["bbox"])
+            patch = self._sample_background_patch(img, sample["bbox"], rng=crop_rng)
             rel_bbox = [0.0, 0.0, 0.0, 0.0]
         else:
             h, w = img.shape[:2]
@@ -242,7 +245,7 @@ class FreeFireHeadDataset(Dataset):
                 patch = cv2.resize(img, (64, 64))
                 rel_bbox = list(sample["bbox"]) if label_val > 0.5 else [0.0, 0.0, 0.0, 0.0]
             else:
-                patch, rel_bbox = self._sample_jittered_head_patch(img, sample["bbox"])
+                patch, rel_bbox = self._sample_jittered_head_patch(img, sample["bbox"], rng=crop_rng)
 
         patch = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY)
 
@@ -284,11 +287,12 @@ class FreeFireHeadDataset(Dataset):
 class HeadDetectionTrainer:
     """Trains the Free Fire head detection CNN model"""
 
-    def __init__(self, model, device="cpu", learning_rate=0.001):
+    def __init__(self, model, device="cpu", learning_rate=0.001, label_smoothing=0.02):
         self.model = model
         self.device = torch.device(device)
         self.model.to(self.device)
-        self.optimizer = optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=1e-4)
+        self.label_smoothing = float(label_smoothing)
+        self.optimizer = optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=2e-4)
         self.bbox_criterion = nn.SmoothL1Loss(reduction="none")
         self.conf_criterion = nn.BCEWithLogitsLoss()
         self.loss_history = []
@@ -296,9 +300,12 @@ class HeadDetectionTrainer:
         self.best_loss = float("inf")
 
     def _compute_loss(self, outputs, bboxes, labels):
-        """Compute BCE confidence loss + positive-masked sigmoid bbox regression loss."""
+        """Compute label-smoothed BCE confidence loss + positive-masked sigmoid bbox regression loss."""
         conf_logits = outputs[:, 4]
-        conf_loss = self.conf_criterion(conf_logits, labels)
+        targets = labels
+        if self.label_smoothing > 0.0 and self.model.training:
+            targets = labels * (1.0 - self.label_smoothing) + 0.5 * self.label_smoothing
+        conf_loss = self.conf_criterion(conf_logits, targets)
 
         pos_mask = (labels > 0.5).float()
         if pos_mask.sum() > 0:

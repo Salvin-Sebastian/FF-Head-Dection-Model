@@ -14,6 +14,7 @@ Usage:
     python youtube_train.py --loop --interval-min 60  # Unattended continuous training while PC is on
 """
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -37,7 +38,8 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config import FreeFireSpecific, HeadDetection
-from head_detector import HeadDetectorCNN, HeadDetectionEngine, is_in_battle_world, is_self_character
+from head_detector import DamageColorDetector, HeadDetectorCNN, HeadDetectionEngine, is_in_battle_world, is_self_character
+from llm_controller import LLMDecisionEngine
 from train_model import FreeFireHeadDataset, HeadDetectionTrainer
 
 logging.basicConfig(
@@ -313,7 +315,9 @@ def extract_and_annotate_video(
     new_anns = []
     saved_frames = 0
     prev_small = None
+    prev_rgb = None
     frame_idx = 0
+    dmg_detector = DamageColorDetector(roi_radius=FreeFireSpecific.DAMAGE_ROI_RADIUS_PX)
 
     while saved_frames < max_frames_per_video:
         ok, bgr = cap.read()
@@ -342,8 +346,8 @@ def extract_and_annotate_video(
         self_boxes = []
         enemies = []
 
-        # Pass 1: full frame
-        for r in teacher(rgb, imgsz=640, conf=0.34, iou=0.45, classes=[0], verbose=False):
+        # Pass 1: full frame (higher confidence gate reduces background false positives)
+        for r in teacher(rgb, imgsz=640, conf=0.40, iou=0.45, classes=[0], verbose=False):
             if r.boxes is None:
                 continue
             for b in r.boxes:
@@ -362,7 +366,7 @@ def extract_and_annotate_video(
         # Pass 2: zoomed horizon crop for mid/long distance enemies
         zx1, zy1, zx2, zy2 = int(fw * 0.22), int(fh * 0.22), int(fw * 0.82), int(fh * 0.70)
         zh = zy2 - zy1
-        for r in teacher(rgb[zy1:zy2, zx1:zx2], imgsz=640, conf=0.32, iou=0.45, classes=[0], verbose=False):
+        for r in teacher(rgb[zy1:zy2, zx1:zx2], imgsz=640, conf=0.38, iou=0.45, classes=[0], verbose=False):
             if r.boxes is None:
                 continue
             for b in r.boxes:
@@ -388,6 +392,7 @@ def extract_and_annotate_video(
 
         # Keep frames that contain at least one confirmed enemy or foreground self-character
         if not enemies and not self_boxes:
+            prev_rgb = rgb
             continue
 
         fname = f"yt_{vid}_{seg_tag}{saved_frames:04d}.png"
@@ -411,18 +416,32 @@ def extract_and_annotate_video(
         for (x1, y1, x2, y2, _) in enemies:
             hb = _extract_head_box(x1, y1, x2, y2, fw, fh)
             if hb is not None:
-                new_anns.append({
+                ann_entry = {
                     "image_path": rel_img,
                     "bbox": hb,
                     "label": 1,
                     "source": f"yt_teacher_{vid}",
-                })
+                }
+                if prev_rgb is not None:
+                    dmg = dmg_detector.detect(
+                        rgb,
+                        prev_frame_rgb=prev_rgb,
+                        roi_box=(int(x1), int(y1), int(x2), int(y2)),
+                    )
+                    if dmg.get("hit_type") == "head" and dmg.get("head_damage_center") is not None:
+                        bh_px = max(1.0, float(y2 - y1))
+                        obs_ratio = (float(dmg["head_damage_center"][1]) - float(y1)) / bh_px
+                        if 0.06 <= obs_ratio <= 0.24:
+                            ann_entry["head_ratio"] = round(obs_ratio, 4)
+                            ann_entry["confirmed_headshot"] = True
+                new_anns.append(ann_entry)
                 new_anns.append({
                     "image_path": rel_img,
                     "bbox": [hb[0], round(min(0.95, hb[1] + hb[3] * 1.15), 4), hb[2], hb[3]],
                     "label": 0,
                     "source": "yt_hard_neg_chest",
                 })
+        prev_rgb = rgb
 
     cap.release()
     return new_anns, saved_frames
@@ -520,9 +539,13 @@ def _build_combined_samples(yt_dir: str, live_dir: str, max_live_frames: int = 1
     pos_groups = sorted({r[3] for r in all_records if r[2] == 1})
     neg_groups = [g for g in groups if g not in pos_groups]
 
-    random.shuffle(pos_groups)
-    random.shuffle(neg_groups)
-    val_groups = set(pos_groups[:max(1, len(pos_groups) // 5)] + neg_groups[:max(1, len(neg_groups) // 5)])
+    # Deterministic hash-based 20% validation split so every image stays permanently in train or val
+    def _is_val_group(g: str) -> bool:
+        return (int(hashlib.md5(g.encode("utf-8")).hexdigest()[:8], 16) % 5) == 0
+
+    val_pos = [g for g in pos_groups if _is_val_group(g)] or pos_groups[:max(1, len(pos_groups) // 5)]
+    val_neg = [g for g in neg_groups if _is_val_group(g)] or neg_groups[:max(1, len(neg_groups) // 5)]
+    val_groups = set(val_pos + val_neg)
 
     train_samples, val_samples = [], []
     pos_mult = 5 if brutal else 3
@@ -954,6 +977,26 @@ def run_youtube_training_cycle(
             f"Kept existing model; candidate Val Acc={val_acc:.2%} (Loss={trainer.best_loss:.4f}) "
             f"did not beat baseline Val Acc={prev_val_acc:.2%} (Loss={prev_val_loss:.4f}) or gate {min_val_acc:.0%}"
         )
+
+    # Calibrate LLMDecisionEngine's learned_head_ratio from confirmed headshot annotations when available
+    try:
+        head_ratios = [
+            float(a["head_ratio"])
+            for a in existing_anns
+            if a.get("confirmed_headshot") and a.get("head_ratio") is not None
+            and 0.06 <= float(a["head_ratio"]) <= 0.24
+        ]
+        if head_ratios:
+            llm_eng = LLMDecisionEngine()
+            avg_ratio = sum(head_ratios) / len(head_ratios)
+            llm_eng._learned_head_ratio = max(0.06, min(0.24, 0.7 * llm_eng._learned_head_ratio + 0.3 * avg_ratio))
+            llm_eng.save_strategy()
+            logger.info(
+                f"Calibrated LLM learned_head_ratio -> {llm_eng._learned_head_ratio:.4f} "
+                f"from {len(head_ratios)} confirmed red-damage headshots"
+            )
+    except Exception as e:
+        logger.debug(f"Could not calibrate LLM strategy in cloud cycle: {e}")
 
     trainer.plot_loss("logs/training_loss.png")
     result = {
