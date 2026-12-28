@@ -376,8 +376,8 @@ def _extract_vid_from_image_path(image_path: str):
     return m.group(1) if m else None
 
 
-def _collect_harvested_video_ids(existing_anns: list, frames_dir: str) -> set:
-    """Recover already-processed video IDs from saved frames and annotations."""
+def _collect_harvested_video_ids(existing_anns: list) -> set:
+    """Recover already-processed video IDs strictly from committed annotations."""
     vids = set()
     for ann in existing_anns:
         vid = _extract_vid_from_image_path(ann.get("image_path", ""))
@@ -386,12 +386,26 @@ def _collect_harvested_video_ids(existing_anns: list, frames_dir: str) -> set:
         src = ann.get("source", "")
         if src.startswith("yt_teacher_") and len(src) > len("yt_teacher_"):
             vids.add(src[len("yt_teacher_"):])
-    if os.path.isdir(frames_dir):
-        for fn in os.listdir(frames_dir):
-            vid = _extract_vid_from_image_path(fn)
-            if vid:
-                vids.add(vid)
     return vids
+
+
+def _write_json_atomic(path: str, data) -> None:
+    """Atomically persist JSON to disk so partial writes never corrupt state."""
+    dir_name = os.path.dirname(path) or "."
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=dir_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+        raise
 
 
 def _dedup_annotations(anns: list) -> list:
@@ -504,10 +518,11 @@ def run_youtube_training_cycle(
         except Exception:
             processed_ids = set()
 
-    # Fallback safeguard: even if IDs were removed from processed_videos.json, skip any video
-    # that already has saved frames or annotations on disk so it is not re-processed.
+    # Fallback safeguard: even if IDs were removed from processed_videos.json, skip videos
+    # that already have committed annotations in annotations.json (ignore orphan frames on disk
+    # so interrupted runs with uncommitted frames stay eligible for retry).
     frames_dir = os.path.join(yt_dir, "frames")
-    processed_ids |= _collect_harvested_video_ids(existing_anns, frames_dir)
+    processed_ids |= _collect_harvested_video_ids(existing_anns)
 
     queries = queries or DEFAULT_QUERIES
     candidates = search_gameplay_videos(queries, max_candidates=12, cookies_file=cookies_file)
@@ -596,10 +611,8 @@ def run_youtube_training_cycle(
             logger.info(f"Pruned {len(to_drop)} oldest YouTube frames (cap={max_stored_frames})")
 
     existing_anns = _dedup_annotations(existing_anns)
-    with open(ann_path, "w") as f:
-        json.dump(existing_anns, f, indent=2)
-    with open(proc_path, "w") as f:
-        json.dump(sorted(processed_ids), f, indent=2)
+    _write_json_atomic(ann_path, existing_anns)
+    _write_json_atomic(proc_path, sorted(processed_ids))
 
     if require_new_videos and harvested_videos == 0:
         logger.warning(
