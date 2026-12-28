@@ -31,7 +31,7 @@ import torch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from config import FreeFireSpecific, HeadDetection
-from head_detector import HeadDetectorCNN, HeadDetectionEngine, is_self_character
+from head_detector import HeadDetectorCNN, HeadDetectionEngine, is_in_battle_world, is_self_character
 from train_model import FreeFireHeadDataset, HeadDetectionTrainer
 
 logging.basicConfig(
@@ -60,9 +60,14 @@ _SKIP_TITLE_KEYWORDS = (
 )
 
 DEFAULT_QUERIES = [
-    "free fire max pc gameplay bluestacks no commentary",
+    "free fire max br ranked full gameplay pc bluestacks no commentary",
+    "free fire max cs ranked full match pc gameplay bluestacks",
+    "free fire max solo vs squad br ranked full match pc gameplay",
+    "free fire max 1v4 clutch pc gameplay bluestacks no commentary",
+    "free fire max squad wipe full match pc gameplay bluestacks",
+    "free fire max br ranked 1v4 clutch solo vs squad pc gameplay",
     "free fire max clash squad pc gameplay bluestacks",
-    "free fire lone wolf pc gameplay no commentary",
+    "free fire max lone wolf pc gameplay no commentary",
 ]
 
 
@@ -73,7 +78,8 @@ def _clean_title(title: str) -> str:
 def _is_clean_pc_gameplay(entry: dict) -> bool:
     title = (entry.get("title") or "").lower()
     dur = entry.get("duration") or 0
-    if dur < 120 or dur > 2400:
+    # Full BR/CS Ranked matches & 1v4 clutch/squad-wipe PC games (3 min to 90 min)
+    if dur < 180 or dur > 5400:
         return False
     if any(bad in title for bad in _SKIP_TITLE_KEYWORDS):
         return False
@@ -109,45 +115,61 @@ def search_gameplay_videos(queries: list, max_candidates: int = 12) -> list:
     return found
 
 
-def download_gameplay_segment(video: dict, out_dir: str, clip_seconds: int = 90) -> str:
-    """Download a 720p landscape combat slice from a YouTube video."""
+def download_gameplay_segments(
+    video: dict, out_dir: str, clip_seconds: int = 60, segments_per_video: int = 3
+) -> list:
+    """
+    Download multiple 720p landscape combat slices across a long BR/CS Ranked video
+    (early, mid-game, and endgame zones) without downloading huge 40-min raw files.
+    """
     vid = video["id"]
-    dur = max(120, int(video.get("duration", 180)))
-    start_s = min(45, max(15, dur // 6))
-    end_s = min(dur - 10, start_s + clip_seconds)
-    section = f"*{start_s}-{end_s}"
+    dur = max(240, int(video.get("duration", 600)))
+    if segments_per_video <= 1 or dur < 300:
+        fractions = [0.22]
+    elif segments_per_video == 2:
+        fractions = [0.22, 0.65]
+    else:
+        fractions = [0.18, 0.48, 0.78]
 
-    out_path = os.path.join(out_dir, f"yt_{vid}.mp4")
-    if os.path.exists(out_path) and os.path.getsize(out_path) > 100_000:
-        return out_path
+    paths = []
+    for seg_i, frac in enumerate(fractions[:max(1, segments_per_video)]):
+        start_s = max(25, min(dur - clip_seconds - 10, int(dur * frac)))
+        end_s = min(dur - 5, start_s + clip_seconds)
+        section = f"*{start_s}-{end_s}"
 
-    cmd = [
-        sys.executable,
-        "-m",
-        "yt_dlp",
-        "--no-playlist",
-        "--download-sections",
-        section,
-        "-f",
-        "bestvideo[height=720][ext=mp4]/best[height<=720][ext=mp4]/best[height<=720]",
-        "-o",
-        out_path,
-        video["url"],
-    ]
-    logger.info(f"Downloading {vid} ({section}): {video['title'][:65]}")
-    res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-    if res.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 100_000:
-        return out_path
+        out_path = os.path.join(out_dir, f"yt_{vid}_s{seg_i}.mp4")
+        if os.path.exists(out_path) and os.path.getsize(out_path) > 100_000:
+            paths.append(out_path)
+            continue
 
-    # Clean partial download on failure
-    for p in (out_path, out_path + ".part"):
-        if os.path.exists(p):
-            try:
-                os.remove(p)
-            except OSError:
-                pass
-    logger.warning(f"Failed downloading {vid}: {(res.stderr or res.stdout)[-240:]}")
-    return ""
+        cmd = [
+            sys.executable,
+            "-m",
+            "yt_dlp",
+            "--no-playlist",
+            "--download-sections",
+            section,
+            "-f",
+            "bestvideo[height<=720][ext=mp4]/best[height<=720][ext=mp4]/best[height<=720]",
+            "-o",
+            out_path,
+            video["url"],
+        ]
+        logger.info(f"Downloading {vid} seg {seg_i+1}/{len(fractions)} ({section}): {video['title'][:60]}")
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if res.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 100_000:
+            paths.append(out_path)
+        else:
+            for p in (out_path, out_path + ".part"):
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
+            logger.warning(f"Failed downloading {vid} seg {seg_i+1}: {(res.stderr or res.stdout)[-200:]}")
+            if not paths:
+                break  # Skip rest of segments if first segment fails (e.g. 403)
+    return paths
 
 
 def _extract_head_box(x1: float, y1: float, x2: float, y2: float, fw: int, fh: int):
@@ -184,12 +206,13 @@ def extract_and_annotate_video(
     vid: str,
     yt_data_dir: str,
     teacher,
-    max_frames_per_video: int = 50,
-    sample_every_s: float = 1.2,
+    max_frames_per_video: int = 35,
+    sample_every_s: float = 1.5,
+    seg_tag: str = "",
 ) -> tuple:
     """
-    Sample 16:9 gameplay frames from video_path, auto-label enemy heads with YOLO640 +
-    is_self_character filter, and generate chest & self-head hard negatives.
+    Sample 16:9 active Battle-World frames from video_path, auto-label enemy heads
+    with YOLO640 + is_self_character filter, and generate chest & self-head hard negatives.
     """
     cap = cv2.VideoCapture(video_path)
     if not cap.isOpened():
@@ -218,6 +241,10 @@ def extract_and_annotate_video(
         # Reject portrait/cropped clips or low-res streams
         if fw < 960 or fh < 540 or fw <= fh:
             break
+
+        # Skip YouTube menus, loading splash screens, and lobby views
+        if not is_in_battle_world(bgr, is_rgb=False):
+            continue
 
         small = cv2.resize(cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY), (160, 90))
         if prev_small is not None and float(np.mean(cv2.absdiff(small, prev_small))) < 4.5:
@@ -276,7 +303,7 @@ def extract_and_annotate_video(
         if not enemies and not self_boxes:
             continue
 
-        fname = f"yt_{vid}_{saved_frames:04d}.png"
+        fname = f"yt_{vid}_{seg_tag}{saved_frames:04d}.png"
         fpath = os.path.join(frames_dir, fname)
         cv2.imwrite(fpath, bgr)
         rel_img = f"frames/{fname}"
@@ -369,16 +396,17 @@ def _build_combined_samples(yt_dir: str, live_dir: str, max_live_frames: int = 1
 
 def run_youtube_training_cycle(
     queries: list = None,
-    max_videos: int = 3,
-    clip_seconds: int = 90,
-    epochs: int = 30,
+    max_videos: int = 4,
+    clip_seconds: int = 60,
+    segments_per_video: int = 3,
+    epochs: int = 25,
     batch_size: int = 16,
     save_path: str = "models/head_detector.pth",
     yt_dir: str = "training_data/youtube",
     live_dir: str = "training_data/auto_live",
     keep_videos: bool = False,
     min_val_acc: float = 0.80,
-    max_stored_frames: int = 240,
+    max_stored_frames: int = 260,
 ) -> dict:
     """Harvest new YouTube Free Fire PC gameplay videos and train HeadDetectorCNN."""
     from ultralytics import YOLO
@@ -404,7 +432,9 @@ def run_youtube_training_cycle(
             processed_ids = set()
 
     queries = queries or DEFAULT_QUERIES
-    candidates = search_gameplay_videos(queries, max_candidates=12)
+    candidates = search_gameplay_videos(queries, max_candidates=6)
+    # Prefer long full-map BR Ranked / CS Ranked matches first
+    candidates.sort(key=lambda c: c.get("duration", 0), reverse=True)
     new_candidates = [c for c in candidates if c["id"] not in processed_ids]
 
     teacher = YOLO("yolov8n.pt")
@@ -417,26 +447,34 @@ def run_youtube_training_cycle(
         for vid_info in new_candidates:
             if harvested_videos >= max_videos:
                 break
-            vpath = download_gameplay_segment(vid_info, tmp_dir, clip_seconds=clip_seconds)
-            if not vpath:
+            vpaths = download_gameplay_segments(
+                vid_info, tmp_dir, clip_seconds=clip_seconds, segments_per_video=segments_per_video
+            )
+            if not vpaths:
                 processed_ids.add(vid_info["id"])
                 continue
-            new_anns, n_frames = extract_and_annotate_video(
-                vpath, vid_info["id"], yt_dir, teacher=teacher, max_frames_per_video=45
-            )
+            vid_frames = 0
+            vid_heads = 0
+            for seg_i, vpath in enumerate(vpaths):
+                new_anns, n_frames = extract_and_annotate_video(
+                    vpath, vid_info["id"], yt_dir, teacher=teacher,
+                    max_frames_per_video=30, seg_tag=f"s{seg_i}_",
+                )
+                existing_anns.extend(new_anns)
+                vid_frames += n_frames
+                vid_heads += sum(1 for a in new_anns if a["label"] == 1)
+                total_new_frames += n_frames
+                total_new_anns += len(new_anns)
+                if not keep_videos and os.path.exists(vpath):
+                    try:
+                        os.remove(vpath)
+                    except OSError:
+                        pass
             processed_ids.add(vid_info["id"])
-            existing_anns.extend(new_anns)
-            total_new_frames += n_frames
-            total_new_anns += len(new_anns)
             harvested_videos += 1
             logger.info(
-                f"Extracted {n_frames} frames ({sum(1 for a in new_anns if a['label']==1)} heads) from {vid_info['id']}"
+                f"Extracted {vid_frames} Battle-World frames ({vid_heads} heads) from {vid_info['id']} ({vid_info['duration']}s)"
             )
-            if not keep_videos and os.path.exists(vpath):
-                try:
-                    os.remove(vpath)
-                except OSError:
-                    pass
     finally:
         if not keep_videos and os.path.exists(tmp_dir):
             shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -529,11 +567,12 @@ def run_youtube_training_cycle(
 def main():
     parser = argparse.ArgumentParser(description="Harvest YouTube Free Fire MAX PC gameplay and train HeadDetectorCNN")
     parser.add_argument("--query", type=str, action="append", help="Custom YouTube search query (can repeat)")
-    parser.add_argument("--max-videos", type=int, default=3, help="New YouTube videos per cycle")
-    parser.add_argument("--clip-seconds", type=int, default=90, help="Seconds per YouTube video clip")
+    parser.add_argument("--max-videos", type=int, default=4, help="New YouTube videos per cycle")
+    parser.add_argument("--clip-seconds", type=int, default=60, help="Seconds per segment slice")
+    parser.add_argument("--segments-per-video", type=int, default=3, help="Segments sampled across early/mid/late game")
     parser.add_argument("--epochs", type=int, default=25, help="Training epochs per cycle")
     parser.add_argument("--batch-size", type=int, default=16, help="Training batch size")
-    parser.add_argument("--max-stored-frames", type=int, default=240, help="Max rolling YouTube frames kept on disk")
+    parser.add_argument("--max-stored-frames", type=int, default=260, help="Max rolling YouTube frames kept on disk")
     parser.add_argument("--save-path", type=str, default="models/head_detector.pth", help="Target model weights path")
     parser.add_argument("--keep-videos", action="store_true", help="Keep downloaded temporary mp4 clips")
     parser.add_argument("--loop", action="store_true", help="Run continuously while machine is powered on")
@@ -545,6 +584,7 @@ def main():
             queries=args.query or DEFAULT_QUERIES,
             max_videos=args.max_videos,
             clip_seconds=args.clip_seconds,
+            segments_per_video=args.segments_per_video,
             epochs=args.epochs,
             batch_size=args.batch_size,
             save_path=args.save_path,

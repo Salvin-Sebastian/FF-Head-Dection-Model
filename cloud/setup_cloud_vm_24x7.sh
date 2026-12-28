@@ -34,7 +34,7 @@ Wants=network-online.target
 Type=simple
 User=$CURRENT_USER
 WorkingDirectory=$REPO_DIR
-ExecStart=$REPO_DIR/.venv/bin/python -u $REPO_DIR/youtube_train.py --loop --max-videos 4 --clip-seconds 60 --epochs 20 --interval-min 60 --max-stored-frames 240
+ExecStart=$REPO_DIR/.venv/bin/python -u $REPO_DIR/youtube_train.py --loop --max-videos 4 --clip-seconds 60 --segments-per-video 3 --epochs 20 --interval-min 60 --max-stored-frames 260
 Restart=always
 RestartSec=30
 

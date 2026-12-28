@@ -505,36 +505,9 @@ class ScreenCaptureEngine:
 
     @staticmethod
     def is_in_battle_world(frame: np.ndarray, is_rgb: bool = True) -> bool:
-        """
-        Verify Free Fire MAX is inside the active Battle World (Training Grounds /
-        Clash Squad / Battle Royale) rather than Lobby, Guild menu, Store, or Loading screen.
-        Checks minimap, top/right combat HUD, and bottom-center weapon HUD (<0.25ms).
-        """
-        if frame is None or frame.size == 0:
-            return False
-        h, w = frame.shape[:2]
-        if w < 320 or h < 240:
-            return False
-        code = cv2.COLOR_RGB2GRAY if is_rgb else cv2.COLOR_BGR2GRAY
-        gray = cv2.cvtColor(frame, code)
-
-        mm = gray[int(h * 0.01):int(h * 0.14), int(w * 0.005):int(w * 0.09)]
-        mm_edge = float(np.mean(cv2.Canny(mm, 60, 150) > 0))
-
-        hp = gray[int(h * 0.04):int(h * 0.13), int(w * 0.35):int(w * 0.60)]
-        hp_edge = float(np.mean(cv2.Canny(hp, 60, 150) > 0))
-
-        rb = gray[int(h * 0.52):int(h * 0.92), int(w * 0.78):int(w * 0.99)]
-        rb_edge = float(np.mean(cv2.Canny(rb, 60, 150) > 0))
-
-        wp = gray[int(h * 0.81):int(h * 0.92), int(w * 0.40):int(w * 0.56)]
-        wp_dark = float(np.mean(wp < 65))
-        wp_edge = float(np.mean(cv2.Canny(wp, 60, 150) > 0))
-
-        has_minimap = mm_edge >= 0.035
-        has_combat_hud = (rb_edge >= 0.007 or hp_edge >= 0.012)
-        has_weapon_hud = (0.28 <= wp_dark <= 0.81) and (wp_edge >= 0.045)
-        return bool(has_minimap and has_combat_hud and has_weapon_hud)
+        """Delegate to shared headless Battle-World HUD detector."""
+        from head_detector import is_in_battle_world as _check_battle_world
+        return _check_battle_world(frame, is_rgb=is_rgb)
 
     def _refresh_target_window(self, force: bool = False):
         if self.manual_region is not None:

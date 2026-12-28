@@ -32,6 +32,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: "pip"
+          cache-dependency-path: "requirements-train.txt"
 
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
@@ -46,13 +47,13 @@ jobs:
           MAX_VIDEOS: ${{ github.event.inputs.max_videos || '4' }}
           EPOCHS: ${{ github.event.inputs.epochs || '20' }}
         run: |
-          python youtube_train.py --max-videos "$MAX_VIDEOS" --clip-seconds 60 --epochs "$EPOCHS" --max-stored-frames 180
+          python youtube_train.py --max-videos "$MAX_VIDEOS" --clip-seconds 60 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 260
 
       - name: Commit updated model & logs
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add models/head_detector.pth logs/training_loss.png training_data/youtube/processed_videos.json training_data/youtube/annotations.json training_data/youtube/frames
+          git add -A -- models/head_detector.pth logs/training_loss.png training_data/youtube/
           if ! git diff --cached --quiet; then
             git commit -m "chore(model): 24x7 cloud YouTube head detector training update"
             git push
