@@ -620,6 +620,7 @@ def run_youtube_training_cycle(
         if pruned:
             existing_anns = _dedup_annotations(existing_anns)
             _write_json_atomic(ann_path, existing_anns)
+            _write_json_atomic(proc_path, sorted(processed_ids))
         logger.warning(
             "Skipping training: 0 new YouTube videos downloaded this run%s.",
             " (YouTube cookies required/invalid on cloud IP)" if auth_blocked else "",
@@ -639,7 +640,13 @@ def run_youtube_training_cycle(
     train_samples, val_samples = _build_combined_samples(yt_dir, live_dir)
     if len(train_samples) < 16 or len(val_samples) < 8:
         logger.warning(f"Insufficient combined samples (train={len(train_samples)}, val={len(val_samples)})")
-        return {"new_frames": total_new_frames, "new_anns": total_new_anns, "trained": False}
+        return {
+            "new_videos": harvested_videos,
+            "new_frames": total_new_frames,
+            "new_anns": total_new_anns,
+            "trained": False,
+            "auth_blocked": auth_blocked,
+        }
 
     train_ds = FreeFireHeadDataset(yt_dir, augment=True, samples=train_samples)
     val_ds = FreeFireHeadDataset(yt_dir, augment=False, samples=val_samples)
@@ -695,6 +702,7 @@ def run_youtube_training_cycle(
         "val_acc": float(val_acc),
         "deployed": deployed,
         "trained": True,
+        "auth_blocked": auth_blocked,
     }
 
 
