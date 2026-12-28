@@ -19,7 +19,7 @@ pkg update -y
 pkg upgrade -y
 pkg install -y x11-repo tur-repo
 pkg update -y
-pkg install -y python ffmpeg git nodejs dbus python-numpy python-pillow opencv-python python-torch python-torchvision
+pkg install -y python ffmpeg git nodejs dbus python-numpy python-pillow python-psutil opencv-python python-torch python-torchvision
 
 echo "=== Installing Python harvester dependencies ==="
 pip install --upgrade pip
