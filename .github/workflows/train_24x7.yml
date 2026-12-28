@@ -113,6 +113,9 @@ jobs:
             BRUTAL_FLAG="--brutal"
           fi
 
+          # Always start training from the latest origin/main weights & dataset even if a concurrent job pushed
+          git fetch origin main && git reset --hard origin/main
+
           if [ "$EVENT_NAME" = "push" ]; then
             echo "Phone harvest pushed -> running 120-epoch brutal fine-tune on updated dataset."
             python youtube_train.py --skip-download $BRUTAL_FLAG --epochs 120 --batch-size 32 --max-stored-frames 1200
@@ -153,11 +156,42 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A -- models/head_detector.pth models/llm_strategy.json logs/training_loss.png logs/training_status.json logs/training_dashboard.png training_data/youtube/
-          if ! git diff --cached --quiet; then
-            git commit -m "chore(model): 24x7 brutal cloud head detector training update"
-            git pull --rebase origin main
-            git push
-          else
-            echo "No model updates to commit."
+          PATHS_TO_SAVE="models/head_detector.pth models/llm_strategy.json logs/training_loss.png logs/training_status.json logs/training_dashboard.png"
+          if [ -n "$(git status --porcelain -- training_data/youtube/)" ]; then
+            PATHS_TO_SAVE="$PATHS_TO_SAVE training_data/youtube/"
           fi
+          git add -A -- $PATHS_TO_SAVE
+          if git diff --cached --quiet; then
+            echo "No model updates to commit."
+            exit 0
+          fi
+
+          OUT_STAGE="$RUNNER_TEMP/trained_out"
+          rm -rf "$OUT_STAGE" && mkdir -p "$OUT_STAGE"
+          for p in models/head_detector.pth models/llm_strategy.json logs/training_loss.png logs/training_status.json logs/training_dashboard.png; do
+            if [ -f "$p" ]; then
+              cp --parents "$p" "$OUT_STAGE/"
+            fi
+          done
+          if [ -n "$(git status --porcelain -- training_data/youtube/)" ]; then
+            cp -r --parents training_data/youtube "$OUT_STAGE/"
+          fi
+
+          for attempt in 1 2 3; do
+            git reset --hard
+            git fetch origin main
+            git reset --hard origin/main
+            cp -rf "$OUT_STAGE/." .
+            git add -A -- $PATHS_TO_SAVE
+            if git diff --cached --quiet; then
+              echo "Already up to date on origin/main."
+              exit 0
+            fi
+            git commit -m "chore(model): 24x7 brutal cloud head detector training update"
+            if git push origin main; then
+              exit 0
+            fi
+            echo "Push conflict on attempt $attempt; retrying on latest origin/main..."
+            sleep 2
+          done
+          exit 1
