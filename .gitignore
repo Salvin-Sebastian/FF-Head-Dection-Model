@@ -1,0 +1,19 @@
+# Python bytecode & environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+
+# Secrets & cookies (never commit personal accounts or tokens)
+cookies.txt
+*cookies*.txt
+.env
+.env.*
+
+# Temporary downloads & training staging artifacts
+*.candidate.pth
+*.tmp
+*.part
+*.ytdl
+*.bak

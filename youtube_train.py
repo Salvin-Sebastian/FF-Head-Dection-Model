@@ -155,13 +155,16 @@ def download_gameplay_segments(
             paths.append(out_path)
             continue
 
+        has_cookies = bool(cookies_file and os.path.isfile(cookies_file))
         cmd = [
             sys.executable,
             "-m",
             "yt_dlp",
             "--no-playlist",
         ]
-        if cookies_file and os.path.isfile(cookies_file):
+        if shutil.which("node"):
+            cmd.extend(["--js-runtimes", "node"])
+        if has_cookies:
             cmd.extend(["--cookies", cookies_file])
         cmd.extend([
             "--download-sections",
@@ -185,14 +188,15 @@ def download_gameplay_segments(
                         pass
             err_msg = (res.stderr or res.stdout or "").strip()
             err_low = err_msg.lower()
+            cookie_mode = "with cookies" if has_cookies else "without cookies"
             if "not a bot" in err_low or "--cookies" in err_low or "sign in" in err_low:
                 if status_out is not None:
                     status_out["auth_blocked"] = True
                 logger.warning(
-                    f"YouTube blocked {vid} seg {seg_i+1} without cookies (--cookies / YT_COOKIES secret required from this IP)."
+                    f"YouTube auth/bot block on {vid} seg {seg_i+1} ({cookie_mode}): {err_msg[-350:]}"
                 )
             else:
-                logger.warning(f"Failed downloading {vid} seg {seg_i+1}: {err_msg[-200:]}")
+                logger.warning(f"Failed downloading {vid} seg {seg_i+1} ({cookie_mode}): {err_msg[-250:]}")
             if not paths:
                 break  # Skip rest of segments if first segment fails (e.g. 403 / cookie check)
     return paths
@@ -594,6 +598,7 @@ def run_youtube_training_cycle(
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     # Cap stored YouTube frames so unattended 24/7 cloud runs do not grow disk endlessly
+    pruned = False
     if max_stored_frames > 0 and os.path.exists(frames_dir):
         all_yt = sorted(
             [os.path.join(frames_dir, fn) for fn in os.listdir(frames_dir) if fn.endswith(".png")],
@@ -608,16 +613,16 @@ def run_youtube_training_cycle(
                 except OSError:
                     pass
             existing_anns = [a for a in existing_anns if a.get("image_path") not in drop_rel]
+            pruned = True
             logger.info(f"Pruned {len(to_drop)} oldest YouTube frames (cap={max_stored_frames})")
 
-    existing_anns = _dedup_annotations(existing_anns)
-    _write_json_atomic(ann_path, existing_anns)
-    _write_json_atomic(proc_path, sorted(processed_ids))
-
     if require_new_videos and harvested_videos == 0:
+        if pruned:
+            existing_anns = _dedup_annotations(existing_anns)
+            _write_json_atomic(ann_path, existing_anns)
         logger.warning(
             "Skipping training: 0 new YouTube videos downloaded this run%s.",
-            " (YouTube cookies required on cloud IP)" if auth_blocked else "",
+            " (YouTube cookies required/invalid on cloud IP)" if auth_blocked else "",
         )
         return {
             "new_videos": 0,
@@ -626,6 +631,10 @@ def run_youtube_training_cycle(
             "trained": False,
             "auth_blocked": auth_blocked,
         }
+
+    existing_anns = _dedup_annotations(existing_anns)
+    _write_json_atomic(ann_path, existing_anns)
+    _write_json_atomic(proc_path, sorted(processed_ids))
 
     train_samples, val_samples = _build_combined_samples(yt_dir, live_dir)
     if len(train_samples) < 16 or len(val_samples) < 8:
@@ -705,6 +714,11 @@ def main():
         action="store_true",
         help="Skip training if 0 new YouTube videos were downloaded",
     )
+    parser.add_argument(
+        "--fail-on-auth-block",
+        action="store_true",
+        help="Exit non-zero when 0 new videos were harvested due to a YouTube auth/bot block",
+    )
     parser.add_argument("--keep-videos", action="store_true", help="Keep downloaded temporary mp4 clips")
     parser.add_argument("--loop", action="store_true", help="Run continuously while machine is powered on")
     parser.add_argument("--interval-min", type=int, default=60, help="Minutes to wait between cycles in --loop mode")
@@ -725,6 +739,9 @@ def main():
             require_new_videos=args.require_new_videos,
         )
         logger.info(f"YouTube training cycle summary: {res}")
+        if args.fail_on_auth_block and res.get("auth_blocked") and res.get("new_videos", 0) == 0:
+            logger.error("Exiting non-zero because YouTube blocked downloads (check YT_COOKIES secret).")
+            sys.exit(2)
         if not args.loop:
             break
         logger.info(f"Sleeping {args.interval_min} min before next YouTube training cycle (PC must remain on)...")

@@ -3,26 +3,30 @@ name: Cloud 24x7 YouTube Model Training
 
 on:
   schedule:
-    # Runs every 6 hours with 5 videos/run (~124 runs/mo, ~8-9 min each = ~1,000-1,120 min/mo, safely under 2,000 free min/mo)
-    - cron: "0 */6 * * *"
+    # Public repo has unlimited free GitHub Actions minutes: run every 2 hours 24/7
+    - cron: "0 */2 * * *"
   workflow_dispatch:
     inputs:
       max_videos:
         description: "Number of new YouTube gameplay clips per run"
         required: false
-        default: "5"
+        default: "8"
       epochs:
         description: "Training epochs per run"
         required: false
-        default: "18"
+        default: "22"
 
 permissions:
   contents: write
 
+concurrency:
+  group: cloud-24x7-train
+  cancel-in-progress: false
+
 jobs:
   train:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
 
     steps:
       - name: Checkout repository
@@ -45,18 +49,22 @@ jobs:
 
       - name: Harvest YouTube gameplay & fine-tune HeadDetectorCNN
         env:
-          MAX_VIDEOS: ${{ github.event.inputs.max_videos || '5' }}
-          EPOCHS: ${{ github.event.inputs.epochs || '18' }}
+          MAX_VIDEOS: ${{ github.event.inputs.max_videos || '8' }}
+          EPOCHS: ${{ github.event.inputs.epochs || '22' }}
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
         run: |
           COOKIE_ARGS=""
           COOKIE_FILE="$RUNNER_TEMP/yt_cookies.txt"
           trap 'rm -f "$COOKIE_FILE"' EXIT
           if [ -n "$YT_COOKIES" ]; then
-            printf '%s\n' "$YT_COOKIES" > "$COOKIE_FILE"
+            printf '%s\n' "$YT_COOKIES" | tr -d '\r' > "$COOKIE_FILE"
+            COOKIE_LINES=$(grep -cve '^\s*$' "$COOKIE_FILE" || true)
+            echo "YT_COOKIES secret loaded (${COOKIE_LINES} non-empty lines)."
             COOKIE_ARGS="--cookies $COOKIE_FILE"
+          else
+            echo "WARNING: YT_COOKIES repository secret is empty or unset."
           fi
-          python youtube_train.py $COOKIE_ARGS --require-new-videos --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 320
+          python youtube_train.py $COOKIE_ARGS --require-new-videos --fail-on-auth-block --max-videos "$MAX_VIDEOS" --clip-seconds 45 --segments-per-video 3 --epochs "$EPOCHS" --max-stored-frames 480
 
       - name: Commit updated model & logs
         run: |
@@ -65,6 +73,7 @@ jobs:
           git add -A -- models/head_detector.pth logs/training_loss.png training_data/youtube/
           if ! git diff --cached --quiet; then
             git commit -m "chore(model): 24x7 cloud YouTube head detector training update"
+            git pull --rebase origin main
             git push
           else
             echo "No model updates to commit."
