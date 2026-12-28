@@ -5201,5 +5201,38 @@
     ],
     "label": 0,
     "source": "yt_hard_neg_chest"
+  },
+  {
+    "image_path": "frames/yt_hht-bz-VHeo_s0_0000.png",
+    "bbox": [
+      0.415,
+      0.4469,
+      0.0543,
+      0.0889
+    ],
+    "label": 0,
+    "source": "yt_hard_neg_self_head"
+  },
+  {
+    "image_path": "frames/yt_hht-bz-VHeo_s0_0001.png",
+    "bbox": [
+      0.4317,
+      0.5164,
+      0.0371,
+      0.0599
+    ],
+    "label": 0,
+    "source": "yt_hard_neg_self_head"
+  },
+  {
+    "image_path": "frames/yt_hht-bz-VHeo_s0_0002.png",
+    "bbox": [
+      0.457,
+      0.3279,
+      0.0495,
+      0.0801
+    ],
+    "label": 0,
+    "source": "yt_hard_neg_self_head"
   }
 ]
