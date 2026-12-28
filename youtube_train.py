@@ -367,31 +367,76 @@ def extract_and_annotate_video(
     return new_anns, saved_frames
 
 
+_YT_FRAME_RE = re.compile(r"^yt_(.+?)(?:_s\d+)?_\d+\.png$")
+
+
+def _extract_vid_from_image_path(image_path: str):
+    """Extract YouTube video ID from a saved frame path like frames/yt_<vid>_s0_0000.png."""
+    m = _YT_FRAME_RE.match(os.path.basename(image_path or ""))
+    return m.group(1) if m else None
+
+
+def _collect_harvested_video_ids(existing_anns: list, frames_dir: str) -> set:
+    """Recover already-processed video IDs from saved frames and annotations."""
+    vids = set()
+    for ann in existing_anns:
+        vid = _extract_vid_from_image_path(ann.get("image_path", ""))
+        if vid:
+            vids.add(vid)
+        src = ann.get("source", "")
+        if src.startswith("yt_teacher_") and len(src) > len("yt_teacher_"):
+            vids.add(src[len("yt_teacher_"):])
+    if os.path.isdir(frames_dir):
+        for fn in os.listdir(frames_dir):
+            vid = _extract_vid_from_image_path(fn)
+            if vid:
+                vids.add(vid)
+    return vids
+
+
+def _dedup_annotations(anns: list) -> list:
+    """Deduplicate annotation records while preserving order."""
+    seen = set()
+    deduped = []
+    for a in anns:
+        key = (
+            a.get("image_path", ""),
+            tuple(a.get("bbox", [])),
+            int(a.get("label", 0)),
+            a.get("source", ""),
+        )
+        if key not in seen:
+            seen.add(key)
+            deduped.append(a)
+    return deduped
+
+
 def _build_combined_samples(yt_dir: str, live_dir: str, max_live_frames: int = 120):
     """Build frame-grouped train/val sample lists from YouTube + clean auto_live data."""
     all_records = []  # (abs_img_path, bbox, label, group_key)
 
+    def _append_unique(ann_items: list, base_dir: str, group_prefix: str):
+        seen = set()
+        for a in ann_items:
+            p = os.path.join(base_dir, a["image_path"])
+            if not os.path.exists(p):
+                continue
+            key = (p, tuple(a["bbox"]), int(a["label"]))
+            if key not in seen:
+                seen.add(key)
+                all_records.append((p, a["bbox"], int(a["label"]), f"{group_prefix}:{a['image_path']}"))
+
     yt_ann = os.path.join(yt_dir, "annotations.json")
     if os.path.exists(yt_ann):
         with open(yt_ann, "r") as f:
-            for a in json.load(f):
-                p = os.path.join(yt_dir, a["image_path"])
-                if os.path.exists(p):
-                    all_records.append((p, a["bbox"], int(a["label"]), f"yt:{a['image_path']}"))
+            _append_unique(json.load(f), yt_dir, "yt")
 
     live_ann = os.path.join(live_dir, "annotations.json")
     if os.path.exists(live_ann):
         with open(live_ann, "r") as f:
             live_list = json.load(f)
         # Keep balanced/clean subset of live annotations (cap to avoid unbalanced live-only flood)
-        seen_live = set()
-        for a in live_list[-max_live_frames * 3:]:
-            p = os.path.join(live_dir, a["image_path"])
-            if os.path.exists(p):
-                key = (p, tuple(a["bbox"]), int(a["label"]))
-                if key not in seen_live:
-                    seen_live.add(key)
-                    all_records.append((p, a["bbox"], int(a["label"]), f"live:{a['image_path']}"))
+        _append_unique(live_list[-max_live_frames * 3:], live_dir, "live")
 
     if not all_records:
         return [], []
@@ -459,6 +504,11 @@ def run_youtube_training_cycle(
         except Exception:
             processed_ids = set()
 
+    # Fallback safeguard: even if IDs were removed from processed_videos.json, skip any video
+    # that already has saved frames or annotations on disk so it is not re-processed.
+    frames_dir = os.path.join(yt_dir, "frames")
+    processed_ids |= _collect_harvested_video_ids(existing_anns, frames_dir)
+
     queries = queries or DEFAULT_QUERIES
     candidates = search_gameplay_videos(queries, max_candidates=12, cookies_file=cookies_file)
     # Prefer long full-map BR Ranked / CS Ranked matches first
@@ -505,6 +555,10 @@ def run_youtube_training_cycle(
                     vpath, vid_info["id"], yt_dir, teacher=teacher,
                     max_frames_per_video=30, seg_tag=f"s{seg_i}_",
                 )
+                # Idempotent annotation update: replace any prior records for the same image_path
+                new_paths = {a.get("image_path") for a in new_anns}
+                if new_paths:
+                    existing_anns = [a for a in existing_anns if a.get("image_path") not in new_paths]
                 existing_anns.extend(new_anns)
                 vid_frames += n_frames
                 vid_heads += sum(1 for a in new_anns if a["label"] == 1)
@@ -525,7 +579,6 @@ def run_youtube_training_cycle(
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
     # Cap stored YouTube frames so unattended 24/7 cloud runs do not grow disk endlessly
-    frames_dir = os.path.join(yt_dir, "frames")
     if max_stored_frames > 0 and os.path.exists(frames_dir):
         all_yt = sorted(
             [os.path.join(frames_dir, fn) for fn in os.listdir(frames_dir) if fn.endswith(".png")],
@@ -542,6 +595,7 @@ def run_youtube_training_cycle(
             existing_anns = [a for a in existing_anns if a.get("image_path") not in drop_rel]
             logger.info(f"Pruned {len(to_drop)} oldest YouTube frames (cap={max_stored_frames})")
 
+    existing_anns = _dedup_annotations(existing_anns)
     with open(ann_path, "w") as f:
         json.dump(existing_anns, f, indent=2)
     with open(proc_path, "w") as f:
