@@ -39,6 +39,11 @@ jobs:
           cache: "pip"
           cache-dependency-path: "requirements-train.txt"
 
+      - name: Set up Deno (YouTube JS challenge runtime)
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 
@@ -46,6 +51,19 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requirements-train.txt
+          pip install --upgrade "yt-dlp[default]" bgutil-ytdlp-pot-provider
+
+      - name: Start YouTube PO Token provider (bgutil)
+        run: |
+          (docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 ghcr.io/jim60105/bgutil-pot:latest || \
+           docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:latest || true)
+          for i in $(seq 1 10); do
+            if curl -sf http://127.0.0.1:4416/ >/dev/null 2>&1; then
+              echo "bgutil PO token server ready on 127.0.0.1:4416"
+              break
+            fi
+            sleep 1
+          done
 
       - name: Harvest YouTube gameplay & fine-tune HeadDetectorCNN
         env:

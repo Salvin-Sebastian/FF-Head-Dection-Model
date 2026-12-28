@@ -120,6 +120,33 @@ def search_gameplay_videos(
     return found
 
 
+def _summarize_ytdlp_error(raw_msg: str, max_len: int = 380) -> str:
+    """Extract informative ERROR/WARNING lines from yt-dlp output without bug-report boilerplate."""
+    cleaned_lines = []
+    for line in (raw_msg or "").splitlines():
+        line = re.sub(r";\s*please report this issue.*$", "", line, flags=re.IGNORECASE).strip()
+        if not line:
+            continue
+        if line.startswith(("ERROR:", "WARNING:")) or "http error" in line.lower() or "403" in line:
+            cleaned_lines.append(line)
+    summary = " | ".join(cleaned_lines[-3:]) if cleaned_lines else (raw_msg or "").strip()
+    return summary[-max_len:] if len(summary) > max_len else summary
+
+
+def _build_ytdlp_download_attempts(cookies_file: str = None) -> list:
+    """Ordered (label, cookie_path, extractor_args) attempts for YouTube cloud/local resilience."""
+    has_cookies = bool(cookies_file and os.path.isfile(cookies_file))
+    attempts = []
+    if has_cookies:
+        attempts.append(("with cookies", cookies_file, None))
+        attempts.append(("with cookies + web_embedded/tv", cookies_file, "youtube:player_client=web_embedded,mweb,tv"))
+        attempts.append(("without cookies + tv/web_embedded", None, "youtube:player_client=tv,web_embedded,mweb"))
+    else:
+        attempts.append(("without cookies", None, None))
+        attempts.append(("without cookies + tv/web_embedded", None, "youtube:player_client=tv,web_embedded,mweb"))
+    return attempts
+
+
 def download_gameplay_segments(
     video: dict,
     out_dir: str,
@@ -144,6 +171,12 @@ def download_gameplay_segments(
     if status_out is not None:
         status_out["auth_blocked"] = False
 
+    attempts = _build_ytdlp_download_attempts(cookies_file)
+    js_args = []
+    for rt in ("deno", "node"):
+        if shutil.which(rt):
+            js_args.extend(["--js-runtimes", rt])
+
     paths = []
     for seg_i, frac in enumerate(fractions[:max(1, segments_per_video)]):
         start_s = max(25, min(dur - clip_seconds - 10, int(dur * frac)))
@@ -155,50 +188,58 @@ def download_gameplay_segments(
             paths.append(out_path)
             continue
 
-        has_cookies = bool(cookies_file and os.path.isfile(cookies_file))
-        cmd = [
-            sys.executable,
-            "-m",
-            "yt_dlp",
-            "--no-playlist",
-        ]
-        if shutil.which("node"):
-            cmd.extend(["--js-runtimes", "node"])
-        if has_cookies:
-            cmd.extend(["--cookies", cookies_file])
-        cmd.extend([
-            "--download-sections",
-            section,
-            "-f",
-            "bestvideo[height<=720][ext=mp4]/best[height<=720][ext=mp4]/best[height<=720]",
-            "-o",
-            out_path,
-            video["url"],
-        ])
+        downloaded = False
+        last_err = ""
+        last_label = ""
         logger.info(f"Downloading {vid} seg {seg_i+1}/{len(fractions)} ({section}): {video['title'][:60]}")
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
-        if res.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 100_000:
-            paths.append(out_path)
-        else:
+
+        for label, attempt_cookies, extractor_args in attempts:
+            cmd = [sys.executable, "-m", "yt_dlp", "--no-playlist", *js_args]
+            if attempt_cookies:
+                cmd.extend(["--cookies", attempt_cookies])
+            if extractor_args:
+                cmd.extend(["--extractor-args", extractor_args])
+            cmd.extend([
+                "--download-sections",
+                section,
+                "-f",
+                "bestvideo[height<=720][ext=mp4]/best[height<=720][ext=mp4]/best[height<=720]",
+                "-o",
+                out_path,
+                video["url"],
+            ])
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+            if res.returncode == 0 and os.path.exists(out_path) and os.path.getsize(out_path) > 100_000:
+                paths.append(out_path)
+                downloaded = True
+                break
             for p in (out_path, out_path + ".part"):
                 if os.path.exists(p):
                     try:
                         os.remove(p)
                     except OSError:
                         pass
-            err_msg = (res.stderr or res.stdout or "").strip()
-            err_low = err_msg.lower()
-            cookie_mode = "with cookies" if has_cookies else "without cookies"
-            if "not a bot" in err_low or "--cookies" in err_low or "sign in" in err_low:
+            last_err = (res.stderr or res.stdout or "").strip()
+            last_label = label
+
+        if not downloaded:
+            err_summary = _summarize_ytdlp_error(last_err)
+            err_low = last_err.lower()
+            if any(k in err_low for k in (
+                "not a bot", "--cookies", "sign in", "403: forbidden",
+                "http error 403", "failed to extract any player response",
+            )):
                 if status_out is not None:
                     status_out["auth_blocked"] = True
                 logger.warning(
-                    f"YouTube auth/bot block on {vid} seg {seg_i+1} ({cookie_mode}): {err_msg[-350:]}"
+                    f"YouTube auth/403 block on {vid} seg {seg_i+1} ({last_label}): {err_summary}"
                 )
             else:
-                logger.warning(f"Failed downloading {vid} seg {seg_i+1} ({cookie_mode}): {err_msg[-250:]}")
+                logger.warning(
+                    f"Failed downloading {vid} seg {seg_i+1} ({last_label}): {err_summary}"
+                )
             if not paths:
-                break  # Skip rest of segments if first segment fails (e.g. 403 / cookie check)
+                break  # Skip rest of segments if first segment fails across all strategies
     return paths
 
 
