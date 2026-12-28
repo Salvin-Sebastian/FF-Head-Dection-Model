@@ -184,6 +184,31 @@ class HeadDetectionEngine:
         self.ff_params = FreeFireSpecific()
         self._head_history = {}  # Track detected heads over frames
         self._detection_count = 0
+        self._learned_head_ratio = None
+        self._confidence_bias = 0.0
+        self.apply_llm_strategy()
+
+    def apply_llm_strategy(self, llm_controller=None):
+        """Sync learned head-ratio & confidence bias from LLMDecisionEngine or models/llm_strategy.json."""
+        if llm_controller is not None:
+            ratio = getattr(llm_controller, "_learned_head_ratio", None)
+            bias = getattr(llm_controller, "_confidence_bias", 0.0)
+            if ratio is not None:
+                self._learned_head_ratio = max(0.10, min(0.22, float(ratio)))
+            self._confidence_bias = max(-0.10, min(0.15, float(bias)))
+            return
+        strat_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "models", "llm_strategy.json")
+        if os.path.exists(strat_path):
+            try:
+                import json
+                with open(strat_path, "r") as f:
+                    data = json.load(f)
+                if "learned_head_ratio" in data:
+                    self._learned_head_ratio = max(0.10, min(0.22, float(data["learned_head_ratio"])))
+                if "confidence_bias" in data:
+                    self._confidence_bias = max(-0.10, min(0.15, float(data["confidence_bias"])))
+            except Exception:
+                pass
 
     def _ensure_person_proposer(self):
         """Lazily load fast ONNX yolov8n_320 (~9ms / 110 FPS) or fallback yolov8n.pt."""
@@ -414,7 +439,12 @@ class HeadDetectionEngine:
         - Traced HeadDetectorCNN refines head boxes in <1ms.
         """
         h_img, w_img = frame.shape[:2]
-        head_ratio = max(0.13, min(0.22, self.ff_params.HEADZONE_HEIGHT_RATIO))
+        base_ratio = (
+            self._learned_head_ratio
+            if self._learned_head_ratio is not None
+            else self.ff_params.HEADZONE_HEIGHT_RATIO
+        )
+        head_ratio = max(0.12, min(0.22, float(base_ratio)))
         filter_self = getattr(self.ff_params, "SELF_FILTER_ENABLED", True)
         crosshair_only = getattr(self.ff_params, "CROSSHAIR_ONLY_VIEW", True)
         imgsz = getattr(self, "_proposer_imgsz", 320)
@@ -562,7 +592,11 @@ class HeadDetectionEngine:
             else:
                 final_conf = 0.40 * yolo_conf + 0.60 * float(cnn_conf)
 
-            if final_conf < self.detection_params.CONFIDENCE_THRESHOLD:
+            eff_conf_thr = max(
+                0.25,
+                min(0.60, float(self.detection_params.CONFIDENCE_THRESHOLD) + float(self._confidence_bias)),
+            )
+            if final_conf < eff_conf_thr:
                 continue
 
             detections.append({

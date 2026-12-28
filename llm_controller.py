@@ -546,6 +546,85 @@ class LLMDecisionEngine:
         with open(target_path, "w") as f:
             json.dump(payload, f, indent=2)
 
+    def calibrate_strategy_from_validation(
+        self,
+        model,
+        val_loader,
+        device: str = "cpu",
+        base_conf_threshold: float = 0.36,
+        confirmed_head_ratios: list = None,
+        val_acc: float = None,
+    ) -> dict:
+        """
+        Adapt LLM strategy parameters after any CNN training cycle using unseen
+        validation predictions plus optional red-damage head-ratio observations.
+        """
+        import torch
+
+        if confirmed_head_ratios:
+            valid_ratios = [float(r) for r in confirmed_head_ratios if 0.06 <= float(r) <= 0.24]
+            if valid_ratios:
+                avg_ratio = sum(valid_ratios) / len(valid_ratios)
+                self._learned_head_ratio = max(0.10, min(0.22, 0.7 * self._learned_head_ratio + 0.3 * avg_ratio))
+
+        if val_loader is not None and model is not None:
+            model.eval()
+            model.to(device)
+            probs_list, labels_list, err_list = [], [], []
+            with torch.no_grad():
+                for vp, vb, vl in val_loader:
+                    vp = vp.to(device)
+                    outs = model(vp)
+                    probs = torch.sigmoid(outs[:, 4]).cpu().tolist()
+                    pred_boxes = torch.sigmoid(outs[:, :4]).cpu().tolist()
+                    gt_boxes = vb.cpu().tolist()
+                    lbls = vl.cpu().tolist()
+                    for p, pb, gb, l in zip(probs, pred_boxes, gt_boxes, lbls):
+                        probs_list.append(float(p))
+                        labels_list.append(float(l))
+                        if l > 0.5:
+                            pcx, pcy = pb[0] + pb[2] * 0.5, pb[1] + pb[3] * 0.5
+                            gcx, gcy = gb[0] + gb[2] * 0.5, gb[1] + gb[3] * 0.5
+                            err_list.append(((pcx - gcx) ** 2 + (pcy - gcy) ** 2) ** 0.5)
+
+            if probs_list:
+                best_score = -1.0
+                best_bias = self._confidence_bias
+                for bias in (-0.05, -0.02, 0.0, 0.02, 0.04, 0.06, 0.08):
+                    thr = max(0.25, min(0.65, float(base_conf_threshold) + bias))
+                    tp = sum(1 for p, l in zip(probs_list, labels_list) if p >= thr and l > 0.5)
+                    fp = sum(1 for p, l in zip(probs_list, labels_list) if p >= thr and l <= 0.5)
+                    fn = sum(1 for p, l in zip(probs_list, labels_list) if p < thr and l > 0.5)
+                    prec = tp / max(1, tp + fp)
+                    rec = tp / max(1, tp + fn)
+                    f1 = (2.0 * prec * rec / max(1e-6, prec + rec)) if (prec + rec) > 0 else 0.0
+                    score = 0.55 * prec + 0.45 * f1 - 0.02 * abs(bias)
+                    if score > best_score:
+                        best_score = score
+                        best_bias = bias
+                self._confidence_bias = round(0.5 * self._confidence_bias + 0.5 * best_bias, 4)
+
+            if err_list:
+                mean_err = sum(err_list) / len(err_list)
+                target_align = max(0.38, min(0.68, 0.40 + mean_err * 0.8))
+                self._align_scale = round(0.6 * self._align_scale + 0.4 * target_align, 4)
+                if val_acc is not None:
+                    if val_acc >= 0.90 and mean_err <= 0.16:
+                        target_gain = 1.12
+                    elif val_acc >= 0.85:
+                        target_gain = 1.05
+                    else:
+                        target_gain = 0.96
+                    self._aim_gain = round(max(0.88, min(1.20, 0.65 * self._aim_gain + 0.35 * target_gain)), 4)
+
+        self.save_strategy()
+        return {
+            "confidence_bias": self._confidence_bias,
+            "align_scale": self._align_scale,
+            "aim_gain": self._aim_gain,
+            "learned_head_ratio": round(self._learned_head_ratio, 4),
+        }
+
     def load_strategy(self, path: str = None):
         """Load previously learned LLM strategy parameters if present."""
         target_path = path or self._strategy_path

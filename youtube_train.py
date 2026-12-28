@@ -978,7 +978,7 @@ def run_youtube_training_cycle(
             f"did not beat baseline Val Acc={prev_val_acc:.2%} (Loss={prev_val_loss:.4f}) or gate {min_val_acc:.0%}"
         )
 
-    # Calibrate LLMDecisionEngine's learned_head_ratio from confirmed headshot annotations when available
+    # Adapt LLMDecisionEngine strategy from the deployed CNN's validation performance & confirmed headshots
     try:
         head_ratios = [
             float(a["head_ratio"])
@@ -986,15 +986,22 @@ def run_youtube_training_cycle(
             if a.get("confirmed_headshot") and a.get("head_ratio") is not None
             and 0.06 <= float(a["head_ratio"]) <= 0.24
         ]
-        if head_ratios:
-            llm_eng = LLMDecisionEngine()
-            avg_ratio = sum(head_ratios) / len(head_ratios)
-            llm_eng._learned_head_ratio = max(0.06, min(0.24, 0.7 * llm_eng._learned_head_ratio + 0.3 * avg_ratio))
-            llm_eng.save_strategy()
-            logger.info(
-                f"Calibrated LLM learned_head_ratio -> {llm_eng._learned_head_ratio:.4f} "
-                f"from {len(head_ratios)} confirmed red-damage headshots"
-            )
+        eval_model = model
+        eval_acc = val_acc
+        if not deployed and os.path.exists(save_path):
+            eval_model = HeadDetectorCNN()
+            eval_model.load_state_dict(torch.load(save_path, map_location="cpu", weights_only=True))
+            eval_acc = prev_val_acc
+        llm_eng = LLMDecisionEngine()
+        strat_res = llm_eng.calibrate_strategy_from_validation(
+            eval_model,
+            val_loader,
+            device=trainer.device if deployed else "cpu",
+            base_conf_threshold=HeadDetection.CONFIDENCE_THRESHOLD,
+            confirmed_head_ratios=head_ratios,
+            val_acc=eval_acc,
+        )
+        logger.info(f"Updated LLM strategy after training -> {strat_res}")
     except Exception as e:
         logger.debug(f"Could not calibrate LLM strategy in cloud cycle: {e}")
 

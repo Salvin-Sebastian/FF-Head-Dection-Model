@@ -834,6 +834,17 @@ class BackgroundLiveTrainer:
             torch.save(best_state, self.save_path)
             self.head_detector.load_state_dict_safe(best_state)
             deploy_msg = f"Weights hot-reloaded (Val Acc: {best_val_acc:.1%})"
+            if self.llm_controller is not None:
+                from config import HeadDetection
+                self.llm_controller.calibrate_strategy_from_validation(
+                    shadow_model,
+                    val_loader,
+                    device="cpu",
+                    base_conf_threshold=HeadDetection.CONFIDENCE_THRESHOLD,
+                    val_acc=best_val_acc,
+                )
+                if hasattr(self.head_detector, "apply_llm_strategy"):
+                    self.head_detector.apply_llm_strategy(self.llm_controller)
         else:
             deploy_msg = f"Skipped hot-reload (Val Acc {best_val_acc:.1%} < 80% gate)"
 

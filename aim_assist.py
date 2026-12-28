@@ -168,6 +168,7 @@ class FreeFireAimAssist:
             roi_radius=FreeFireSpecific.DAMAGE_ROI_RADIUS_PX
         )
         self.llm_controller = LLMDecisionEngine()
+        self.head_detector.apply_llm_strategy(self.llm_controller)
         self.human_mouse = HumanMouseController()
         self.anti_detection = AntiDetectionLayer()
         self.background_trainer = None
@@ -432,9 +433,10 @@ class FreeFireAimAssist:
 
             if new_det_arrived:
                 self._last_consumed_det_time = det_time
+                self.head_detector.apply_llm_strategy(self.llm_controller)
                 if self.current_head is not None:
                     raw_hx, raw_hy = self.head_detector.get_head_center(self.current_head)
-                    head_y_bias = max(-5.0, min(4.0, float(getattr(self.llm_controller, "_head_y_bias", 0.0))))
+                    head_y_bias = max(-10.0, min(0.0, float(getattr(self.llm_controller, "_head_y_bias", 0.0))))
                     raw_hy = max(
                         self.current_head["y"] + 1.0,
                         min(self.current_head["y"] + self.current_head["h"] * 0.55, raw_hy + head_y_bias),
@@ -542,6 +544,8 @@ class FreeFireAimAssist:
                                     gain = getattr(FreeFireSpecific, "AIM_SOFT_ASSIST_GAIN", 0.55)
                                 if not (self._kx_calibrated and self._ky_calibrated):
                                     gain = min(gain, 0.45)
+                                llm_gain = max(0.85, min(1.25, float(getattr(self.llm_controller, "_aim_gain", 1.0))))
+                                gain = min(0.92, gain * llm_gain)
                                 if _is_right_mouse_down():
                                     gain *= getattr(FreeFireSpecific, "SCOPE_DAMPING_FACTOR", 0.65)
                                 bx = (err_x * gain) / self._kx if abs(err_x) > dead_x else 0.0
@@ -553,7 +557,8 @@ class FreeFireAimAssist:
                                     by *= max_b / bmag
                                 self._move_budget_x = bx
                                 self._move_budget_y = by
-                                self._move_chunks_left = 2 if bmag > 8.0 else 1
+                                # Instant single-tick pre-fire snap onto the head dot before player presses fire
+                                self._move_chunks_left = 1 if (not is_firing_now and err_dist <= 55.0) or bmag <= 8.0 else 2
                                 self._prev_det_err = (err_x, err_y)
                             else:
                                 self._move_budget_x = 0.0
