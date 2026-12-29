@@ -1,13 +1,13 @@
 {
-  "aim_gain": 1.0519,
-  "align_scale": 0.4854,
+  "aim_gain": 1.0512,
+  "align_scale": 0.4869,
   "confidence_bias": 0.0799,
   "head_y_bias": -5.2859,
-  "learned_head_ratio": 0.2004,
+  "learned_head_ratio": 0.1973,
   "shots_fired": 15,
   "headshot_hits": 20,
   "body_hits": 12,
   "consecutive_hits": 2,
   "consecutive_misses": 0,
-  "updated_at": 1798578475.9795694
+  "updated_at": 1798585889.8894458
 }
