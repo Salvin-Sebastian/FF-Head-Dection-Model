@@ -192,20 +192,21 @@ class FreeFireHeadDataset(Dataset):
         patch = cv2.resize(patch, (64, 64))
         return patch, [rel_x1, rel_y1, rel_x2 - rel_x1, rel_y2 - rel_y1]
 
-    def _sample_background_patch(self, img, avoid_bbox, rng=None):
-        """Sample a 64x64 (or scaled) negative patch that does not overlap the head box."""
+    def _sample_background_patch(self, img, avoid_bbox, rng=None, avoid_bboxes=None):
+        """Sample a 64x64 (or scaled) negative patch that does not overlap any head box in the frame."""
         r = rng if rng is not None else np.random
         h, w = img.shape[:2]
-        ax1, ay1, ax2, ay2 = self._clamp_bbox(avoid_bbox, w, h)
+        raw_boxes = avoid_bboxes if avoid_bboxes else [avoid_bbox]
+        clamped_boxes = [self._clamp_bbox(b, w, h) for b in raw_boxes if b and len(b) == 4 and b[2] > 0 and b[3] > 0]
         crop_size = min(w, h, int(r.choice([64, 96, 128])))
 
-        for _ in range(15):
+        for _ in range(25):
             px1 = int(r.integers(0, max(1, w - crop_size + 1))) if rng is not None else int(np.random.randint(0, max(1, w - crop_size + 1)))
             py1 = int(r.integers(0, max(1, h - crop_size + 1))) if rng is not None else int(np.random.randint(0, max(1, h - crop_size + 1)))
             px2 = px1 + crop_size
             py2 = py1 + crop_size
-            # Require zero intersection with annotated head
-            if px2 <= ax1 or px1 >= ax2 or py2 <= ay1 or py1 >= ay2:
+            # Require zero intersection with any annotated head in the frame
+            if all(px2 <= ax1 or px1 >= ax2 or py2 <= ay1 or py1 >= ay2 for ax1, ay1, ax2, ay2 in clamped_boxes):
                 patch = img[py1:py2, px1:px2]
                 if patch.size > 0:
                     return cv2.resize(patch, (64, 64))
@@ -237,7 +238,12 @@ class FreeFireHeadDataset(Dataset):
             patch, _ = self._sample_jittered_head_patch(img, sample["bbox"], rng=crop_rng)
             rel_bbox = [0.0, 0.0, 0.0, 0.0]
         elif mode == "background_crop":
-            patch = self._sample_background_patch(img, sample["bbox"], rng=crop_rng)
+            patch = self._sample_background_patch(
+                img,
+                sample["bbox"],
+                rng=crop_rng,
+                avoid_bboxes=sample.get("avoid_bboxes"),
+            )
             rel_bbox = [0.0, 0.0, 0.0, 0.0]
         else:
             h, w = img.shape[:2]
@@ -287,17 +293,25 @@ class FreeFireHeadDataset(Dataset):
 class HeadDetectionTrainer:
     """Trains the Free Fire head detection CNN model"""
 
-    def __init__(self, model, device="cpu", learning_rate=0.001, label_smoothing=0.02):
+    def __init__(self, model, device="cpu", learning_rate=0.001, label_smoothing=0.02,
+                 weight_decay=1e-3, pos_weight=None):
         self.model = model
         self.device = torch.device(device)
         self.model.to(self.device)
+        self.base_lr = float(learning_rate)
         self.label_smoothing = float(label_smoothing)
-        self.optimizer = optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=2e-4)
+        self.optimizer = optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=float(weight_decay))
         self.bbox_criterion = nn.SmoothL1Loss(reduction="none")
-        self.conf_criterion = nn.BCEWithLogitsLoss()
+        if pos_weight is not None:
+            pw_tensor = torch.tensor([float(pos_weight)], dtype=torch.float32, device=self.device)
+            self.conf_criterion = nn.BCEWithLogitsLoss(pos_weight=pw_tensor)
+        else:
+            self.conf_criterion = nn.BCEWithLogitsLoss()
         self.loss_history = []
         self.val_loss_history = []
+        self.val_acc_history = []
         self.best_loss = float("inf")
+        self.best_acc = 0.0
 
     def _compute_loss(self, outputs, bboxes, labels):
         """Compute label-smoothed BCE confidence loss + positive-masked sigmoid bbox regression loss."""
@@ -383,13 +397,14 @@ class HeadDetectionTrainer:
         avg_loss = total_loss / max(1, len(dataloader))
         acc = correct / max(1, total)
         self.val_loss_history.append(avg_loss)
+        self.val_acc_history.append(acc)
         logger.info(f"Validation: Loss = {avg_loss:.4f} | Acc = {acc:.2%}")
         return avg_loss
 
     def train(self, train_dataset, val_dataset=None, epochs=50,
               batch_size=32, save_path="models/head_detector.pth",
-              use_cosine=False):
-        """Full training loop with stratified validation split when enough samples exist."""
+              use_cosine=False, patience=18, warmup_epochs=0, min_delta=1e-4):
+        """Full training loop with stratified validation split, LR warmup/scheduling, and early stopping."""
         if val_dataset is None and len(train_dataset) >= 10 and hasattr(train_dataset, "samples"):
             pos_idx = [i for i, s in enumerate(train_dataset.samples) if s["label"] == 1]
             neg_idx = [i for i, s in enumerate(train_dataset.samples) if s["label"] == 0]
@@ -426,23 +441,56 @@ class HeadDetectionTrainer:
         logger.info(f"Starting training for {epochs} epochs")
         logger.info(f"Training samples: {len(train_dataset)}" + (f" | Val samples: {len(val_dataset)}" if val_loader else ""))
 
-        scheduler = (
-            optim.lr_scheduler.CosineAnnealingLR(self.optimizer, T_max=max(1, epochs), eta_min=1e-5)
-            if use_cosine
-            else None
-        )
+        scheduler = None
+        plateau_scheduler = None
+        if use_cosine:
+            import math
+            w_epochs = max(0, int(warmup_epochs))
+            total_epochs = max(1, int(epochs))
+            eta_ratio = min(1.0, 1e-5 / max(1e-8, self.base_lr))
 
+            def _lr_lambda(ep_idx):
+                if w_epochs > 0 and ep_idx < w_epochs:
+                    return 0.2 + 0.8 * (ep_idx + 1) / w_epochs
+                denom = max(1, total_epochs - w_epochs)
+                progress = min(1.0, max(0.0, (ep_idx - w_epochs) / denom))
+                return eta_ratio + (1.0 - eta_ratio) * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+            scheduler = optim.lr_scheduler.LambdaLR(self.optimizer, lr_lambda=_lr_lambda)
+        elif val_loader is not None:
+            plateau_scheduler = optim.lr_scheduler.ReduceLROnPlateau(
+                self.optimizer, mode="min", factor=0.5, patience=5, min_lr=1e-5
+            )
+
+        epochs_without_improve = 0
         for epoch in range(1, epochs + 1):
             train_loss = self.train_epoch(train_loader, epoch)
             metric_loss = self.validate_epoch(val_loader) if val_loader else train_loss
+            val_acc = self.val_acc_history[-1] if (val_loader and self.val_acc_history) else 0.0
 
+            improved = metric_loss < (self.best_loss - min_delta)
             if metric_loss < self.best_loss:
                 self.best_loss = metric_loss
+                self.best_acc = max(self.best_acc, val_acc)
                 self.save_model(save_path)
                 logger.info(f"New best model saved! Loss: {metric_loss:.4f}")
 
+            if val_loader and patience and patience > 0:
+                if improved:
+                    epochs_without_improve = 0
+                else:
+                    epochs_without_improve += 1
+                    if epochs_without_improve >= patience and epoch > max(10, int(warmup_epochs) + 5):
+                        logger.info(
+                            f"Early stopping at epoch {epoch}: val_loss did not improve for {patience} epochs "
+                            f"(best_loss={self.best_loss:.4f})"
+                        )
+                        break
+
             if scheduler is not None:
                 scheduler.step()
+            elif plateau_scheduler is not None:
+                plateau_scheduler.step(metric_loss)
             elif epoch % 10 == 0:
                 for param_group in self.optimizer.param_groups:
                     param_group["lr"] *= 0.8

@@ -401,18 +401,6 @@ def extract_and_annotate_video(
         rel_img = f"frames/{fname}"
         saved_frames += 1
 
-        for (sx1, sy1, sx2, sy2) in self_boxes[:1]:
-            if ((sx1 + sx2) * 0.5 / fw) >= 0.20 and (sy2 / fh) >= 0.70:
-                shh = max(14.0, (sy2 - sy1) * 0.18)
-                shw = max(14.0, min((sx2 - sx1) * 0.55, shh * 1.1))
-                scx = (sx1 + sx2) * 0.5
-                new_anns.append({
-                    "image_path": rel_img,
-                    "bbox": [round((scx - shw * 0.5) / fw, 4), round(sy1 / fh, 4), round(shw / fw, 4), round(shh / fh, 4)],
-                    "label": 0,
-                    "source": "yt_hard_neg_self_head",
-                })
-
         for (x1, y1, x2, y2, _) in enemies:
             hb = _extract_head_box(x1, y1, x2, y2, fw, fh)
             if hb is not None:
@@ -435,12 +423,16 @@ def extract_and_annotate_video(
                             ann_entry["head_ratio"] = round(obs_ratio, 4)
                             ann_entry["confirmed_headshot"] = True
                 new_anns.append(ann_entry)
-                new_anns.append({
-                    "image_path": rel_img,
-                    "bbox": [hb[0], round(min(0.95, hb[1] + hb[3] * 1.15), 4), hb[2], hb[3]],
-                    "label": 0,
-                    "source": "yt_hard_neg_chest",
-                })
+                # Only add lower-torso hard negative when far enough below head (>36px) so 64x64 crop excludes the head
+                torso_offset_px = (y2 - y1) * 0.45
+                if torso_offset_px >= 36.0:
+                    chest_y = round(min(0.92, (y1 + torso_offset_px) / fh), 4)
+                    new_anns.append({
+                        "image_path": rel_img,
+                        "bbox": [hb[0], chest_y, hb[2], hb[3]],
+                        "label": 0,
+                        "source": "yt_hard_neg_chest",
+                    })
         prev_rgb = rgb
 
     cap.release()
@@ -506,19 +498,25 @@ def _dedup_annotations(anns: list) -> list:
 
 
 def _build_combined_samples(yt_dir: str, live_dir: str, max_live_frames: int = 120, brutal: bool = False):
-    """Build frame-grouped train/val sample lists from YouTube + clean auto_live data."""
+    """Build video/session-grouped (leak-free) train/val sample lists from YouTube + auto_live data."""
     all_records = []  # (abs_img_path, bbox, label, group_key)
 
     def _append_unique(ann_items: list, base_dir: str, group_prefix: str):
         seen = set()
-        for a in ann_items:
+        for idx, a in enumerate(ann_items):
             p = os.path.join(base_dir, a["image_path"])
             if not os.path.exists(p):
                 continue
             key = (p, tuple(a["bbox"]), int(a["label"]))
             if key not in seen:
                 seen.add(key)
-                all_records.append((p, a["bbox"], int(a["label"]), f"{group_prefix}:{a['image_path']}"))
+                if group_prefix == "yt":
+                    vid = _extract_vid_from_image_path(a["image_path"])
+                    gkey = f"yt_vid:{vid}" if vid else f"yt:{a['image_path']}"
+                else:
+                    # Group sequential live screenshots into 20-frame session blocks to avoid adjacent-frame leakage
+                    gkey = f"live_blk:{idx // 20}"
+                all_records.append((p, a["bbox"], int(a["label"]), gkey, a.get("source", "")))
 
     yt_ann = os.path.join(yt_dir, "annotations.json")
     if os.path.exists(yt_ann):
@@ -535,11 +533,33 @@ def _build_combined_samples(yt_dir: str, live_dir: str, max_live_frames: int = 1
     if not all_records:
         return [], []
 
-    groups = sorted({r[3] for r in all_records})
-    pos_groups = sorted({r[3] for r in all_records if r[2] == 1})
+    pos_boxes_by_img = {}
+    for p, bbox, label, _, _ in all_records:
+        if label == 1 and bbox and len(bbox) == 4 and bbox[2] > 0 and bbox[3] > 0:
+            pos_boxes_by_img.setdefault(p, []).append(bbox)
+
+    # Filter out label-noise negatives:
+    # - yt_hard_neg_self_head crops a 64x64 human head labeled 0 (is_self_character handles self-filtering at runtime)
+    # - yt_hard_neg_chest boxes close to an enemy head still contain the head inside a 64x64 patch
+    clean_records = []
+    for p, bbox, label, gkey, src in all_records:
+        if label == 0:
+            if src == "yt_hard_neg_self_head":
+                # Convert self-head frame to clean random background sample outside all enemy head boxes
+                clean_records.append((p, bbox, 0, gkey, "converted_bg"))
+                continue
+            if src == "yt_hard_neg_chest" and bbox and len(bbox) == 4:
+                cx, cy = bbox[0] + bbox[2] * 0.5, bbox[1] + bbox[3] * 0.5
+                heads = pos_boxes_by_img.get(p, [])
+                if any(abs((hx + hw * 0.5) - cx) < 0.03 and abs((hy + hh * 0.5) - cy) < 0.055 for hx, hy, hw, hh in heads):
+                    continue
+        clean_records.append((p, bbox, label, gkey, src))
+
+    groups = sorted({r[3] for r in clean_records})
+    pos_groups = sorted({r[3] for r in clean_records if r[2] == 1})
     neg_groups = [g for g in groups if g not in pos_groups]
 
-    # Deterministic hash-based 20% validation split so every image stays permanently in train or val
+    # Deterministic hash-based 20% validation split so every video/session stays strictly in train or val
     def _is_val_group(g: str) -> bool:
         return (int(hashlib.md5(g.encode("utf-8")).hexdigest()[:8], 16) % 5) == 0
 
@@ -548,22 +568,46 @@ def _build_combined_samples(yt_dir: str, live_dir: str, max_live_frames: int = 1
     val_groups = set(val_pos + val_neg)
 
     train_samples, val_samples = [], []
-    pos_mult = 5 if brutal else 3
-    neg_bg_mult = 2 if brutal else 1
-    for p, bbox, label, gkey in all_records:
+    pos_mult = 4 if brutal else 3
+    seen_bg_imgs = set()
+    for p, bbox, label, gkey, src in clean_records:
         target = val_samples if gkey in val_groups else train_samples
+        frame_heads = pos_boxes_by_img.get(p) or [bbox]
         if label == 1:
             mult = pos_mult if target is train_samples else 2
             for _ in range(mult):
                 target.append({"image_path": p, "bbox": bbox, "label": 1, "mode": "jittered_head_crop"})
-            for _ in range(neg_bg_mult if target is train_samples else 1):
-                target.append({"image_path": p, "bbox": bbox, "label": 0, "mode": "background_crop"})
+            bg_mult = 2 if target is train_samples else 2
+            for _ in range(bg_mult):
+                target.append({
+                    "image_path": p,
+                    "bbox": bbox,
+                    "avoid_bboxes": frame_heads,
+                    "label": 0,
+                    "mode": "background_crop",
+                })
+        elif src == "converted_bg":
+            if p not in seen_bg_imgs:
+                seen_bg_imgs.add(p)
+                target.append({
+                    "image_path": p,
+                    "bbox": bbox,
+                    "avoid_bboxes": frame_heads,
+                    "label": 0,
+                    "mode": "background_crop",
+                })
         else:
-            for _ in range(2 if (brutal and target is train_samples) else 1):
-                target.append({"image_path": p, "bbox": bbox, "label": 0, "mode": "hard_negative_crop"})
-            if target is train_samples:
-                for _ in range(neg_bg_mult):
-                    target.append({"image_path": p, "bbox": bbox, "label": 0, "mode": "background_crop"})
+            target.append({"image_path": p, "bbox": bbox, "label": 0, "mode": "hard_negative_crop"})
+
+    # Keep negative vs positive ratio balanced (~1.1x max) so BCE loss does not bias toward background
+    if len(train_samples) > 0:
+        tr_pos = [s for s in train_samples if s["label"] == 1]
+        tr_neg = [s for s in train_samples if s["label"] == 0]
+        max_tr_neg = max(len(tr_pos), int(len(tr_pos) * 1.15))
+        if len(tr_neg) > max_tr_neg:
+            step_idx = np.linspace(0, len(tr_neg) - 1, max_tr_neg, dtype=int)
+            tr_neg = [tr_neg[i] for i in step_idx]
+            train_samples = tr_pos + tr_neg
 
     return train_samples, val_samples
 
@@ -638,6 +682,13 @@ def _update_training_telemetry(
             "total_live_anns": live_anns,
             "total_live_heads": live_heads,
             "processed_videos": int(processed_count),
+            "val_split": str(result.get("val_split", "video_level_leak_free")),
+            "precision": round(float(result.get("precision", 0.0)), 4),
+            "recall": round(float(result.get("recall", 0.0)), 4),
+            "f1": round(float(result.get("f1", 0.0)), 4),
+            "fpr": round(float(result.get("fpr", 0.0)), 4),
+            "inference_ms_per_patch": round(float(result.get("inference_ms_per_patch", 0.0)), 4),
+            "confusion_matrix": result.get("confusion_matrix", {}),
             "loss_history": [round(float(x), 4) for x in (loss_history or [])],
             "val_loss_history": [round(float(x), 4) for x in (val_loss_history or [])],
         },
@@ -682,14 +733,20 @@ def _update_training_telemetry(
         ax2.legend(facecolor="#0f172a", edgecolor="#334155", labelcolor="#e2e8f0")
 
         badge = "DEPLOYED" if entry["deployed"] else "KEPT PREV"
+        f1_v = float(result.get("f1", 0.0))
+        prec_v = float(result.get("precision", 0.0))
+        rec_v = float(result.get("recall", 0.0))
+        fpr_v = float(result.get("fpr", 0.0))
+        ms_v = float(result.get("inference_ms_per_patch", 0.0))
         fig.suptitle(
-            f"FF HeadDetectorCNN Live Monitor  |  Val Acc: {entry['val_acc']:.1%} ({badge})  |  "
+            f"FF HeadDetectorCNN Live Monitor  |  Unseen-Video Val Acc: {entry['val_acc']:.1%} ({badge})  |  "
+            f"P={prec_v:.1%} R={rec_v:.1%} F1={f1_v:.1%} FPR={fpr_v:.1%} ({ms_v:.2f}ms/patch)\n"
             f"Data: {yt_anns + live_anns} anns ({yt_frames_count} YT frames)  |  {payload['updated_ist']}",
             color="#f8fafc",
-            fontsize=11.5,
+            fontsize=10.5,
             fontweight="bold",
         )
-        plt.tight_layout(rect=[0, 0, 1, 0.92])
+        plt.tight_layout(rect=[0, 0, 1, 0.89])
         tmp_png = dashboard_path + ".tmp.png"
         plt.savefig(tmp_png, dpi=140, facecolor=fig.get_facecolor())
         plt.close(fig)
@@ -904,24 +961,56 @@ def run_youtube_training_cycle(
     train_device = ("cuda" if torch.cuda.is_available() else "cpu") if device == "auto" else device
     val_loader = torch.utils.data.DataLoader(val_ds, batch_size=batch_size, shuffle=False, num_workers=0)
 
-    def _eval_model(m: HeadDetectorCNN) -> tuple:
+    tr_pos_cnt = sum(1 for s in train_samples if s["label"] == 1)
+    tr_neg_cnt = sum(1 for s in train_samples if s["label"] == 0)
+    pos_weight = max(1.0, min(2.0, tr_neg_cnt / max(1, tr_pos_cnt)))
+
+    def _eval_model(m: HeadDetectorCNN, return_details: bool = False):
         m.eval()
         m.to(train_device)
-        eval_helper = HeadDetectionTrainer(m, device=train_device, learning_rate=0.0005)
-        corr, tot = 0, 0
+        eval_helper = HeadDetectionTrainer(m, device=train_device, learning_rate=0.0005, pos_weight=pos_weight)
+        tp = fp = tn = fn = 0
         loss_sum = 0.0
+        infer_sec = 0.0
+        tot = 0
         with torch.no_grad():
             for vp, vb, vl in val_loader:
                 vp = vp.to(train_device)
                 vb = vb.to(train_device)
                 vl = vl.to(train_device)
+                t0 = time.perf_counter()
                 outs = m(vp)
+                infer_sec += time.perf_counter() - t0
                 vloss, logits = eval_helper._compute_loss(outs, vb, vl)
                 loss_sum += float(vloss.item())
                 preds = (torch.sigmoid(logits) >= 0.5).float()
-                corr += (preds == vl).sum().item()
+                tp += int(((preds == 1) & (vl == 1)).sum().item())
+                fp += int(((preds == 1) & (vl == 0)).sum().item())
+                tn += int(((preds == 0) & (vl == 0)).sum().item())
+                fn += int(((preds == 0) & (vl == 1)).sum().item())
                 tot += vl.size(0)
-        return corr / max(1, tot), loss_sum / max(1, len(val_loader))
+        acc = (tp + tn) / max(1, tot)
+        avg_loss = loss_sum / max(1, len(val_loader))
+        if not return_details:
+            return acc, avg_loss
+        prec = tp / max(1, tp + fp)
+        rec = tp / max(1, tp + fn)
+        f1 = (2.0 * prec * rec) / max(1e-8, prec + rec)
+        fpr = fp / max(1, fp + tn)
+        ms_per_patch = (infer_sec * 1000.0) / max(1, tot)
+        return {
+            "val_acc": acc,
+            "val_loss": avg_loss,
+            "tp": tp,
+            "fp": fp,
+            "tn": tn,
+            "fn": fn,
+            "precision": prec,
+            "recall": rec,
+            "f1": f1,
+            "fpr": fpr,
+            "ms_per_patch": ms_per_patch,
+        }
 
     model = HeadDetectorCNN()
     has_prev = False
@@ -945,21 +1034,45 @@ def run_youtube_training_cycle(
     )
 
     tmp_save = save_path + ".candidate.pth"
-    lr = 0.0005 if brutal else 0.0007
-    trainer = HeadDetectionTrainer(model, device=train_device, learning_rate=lr)
+    if has_prev:
+        lr = 0.00018 if brutal else 0.00025
+        warmup_epochs = 3
+        patience = 18
+    else:
+        lr = 0.0005 if brutal else 0.0007
+        warmup_epochs = 3 if brutal else 0
+        patience = 22
+
+    trainer = HeadDetectionTrainer(
+        model,
+        device=train_device,
+        learning_rate=lr,
+        weight_decay=1e-3,
+        pos_weight=pos_weight,
+    )
     trainer.train(
         train_ds,
         val_dataset=val_ds,
         epochs=epochs,
         batch_size=batch_size,
         save_path=tmp_save,
-        use_cosine=brutal,
+        use_cosine=brutal and (not has_prev),
+        patience=patience,
+        warmup_epochs=warmup_epochs,
     )
 
-    # Evaluate final best candidate accuracy on the exact same unseen validation split
+    # Evaluate final best candidate accuracy on the exact same unseen-video validation split
     if os.path.exists(tmp_save):
         model.load_state_dict(torch.load(tmp_save, map_location=trainer.device, weights_only=True))
-    val_acc, cand_val_loss = _eval_model(model)
+    cand_metrics = _eval_model(model, return_details=True)
+    val_acc = cand_metrics["val_acc"]
+    cand_val_loss = cand_metrics["val_loss"]
+    logger.info(
+        f"Candidate unseen-video validation: Acc={val_acc:.2%} | Prec={cand_metrics['precision']:.2%} | "
+        f"Rec={cand_metrics['recall']:.2%} | F1={cand_metrics['f1']:.2%} | FPR={cand_metrics['fpr']:.2%} | "
+        f"Latency={cand_metrics['ms_per_patch']:.2f}ms/patch | "
+        f"CM=[TP={cand_metrics['tp']}, FP={cand_metrics['fp']}, TN={cand_metrics['tn']}, FN={cand_metrics['fn']}]"
+    )
 
     improved_over_prev = (
         not has_prev
@@ -987,6 +1100,12 @@ def run_youtube_training_cycle(
         )
 
     # Adapt LLMDecisionEngine strategy from the deployed CNN's validation performance & confirmed headshots
+    eval_model = model
+    eval_acc = val_acc
+    if not deployed and os.path.exists(save_path):
+        eval_model = HeadDetectorCNN()
+        eval_model.load_state_dict(torch.load(save_path, map_location="cpu", weights_only=True))
+        eval_acc = prev_val_acc
     try:
         head_ratios = [
             float(a["head_ratio"])
@@ -994,12 +1113,6 @@ def run_youtube_training_cycle(
             if a.get("confirmed_headshot") and a.get("head_ratio") is not None
             and 0.06 <= float(a["head_ratio"]) <= 0.24
         ]
-        eval_model = model
-        eval_acc = val_acc
-        if not deployed and os.path.exists(save_path):
-            eval_model = HeadDetectorCNN()
-            eval_model.load_state_dict(torch.load(save_path, map_location="cpu", weights_only=True))
-            eval_acc = prev_val_acc
         llm_eng = LLMDecisionEngine()
         strat_res = llm_eng.calibrate_strategy_from_validation(
             eval_model,
@@ -1013,6 +1126,7 @@ def run_youtube_training_cycle(
     except Exception as e:
         logger.debug(f"Could not calibrate LLM strategy in cloud cycle: {e}")
 
+    final_metrics = cand_metrics if deployed else (_eval_model(eval_model, return_details=True) if os.path.exists(save_path) else cand_metrics)
     trainer.plot_loss("logs/training_loss.png")
     result = {
         "new_videos": harvested_videos,
@@ -1021,7 +1135,19 @@ def run_youtube_training_cycle(
         "train_samples": len(train_samples),
         "val_samples": len(val_samples),
         "best_val_loss": float(trainer.best_loss),
-        "val_acc": float(val_acc),
+        "val_acc": float(final_metrics["val_acc"]),
+        "val_split": "video_level_leak_free",
+        "precision": float(final_metrics["precision"]),
+        "recall": float(final_metrics["recall"]),
+        "f1": float(final_metrics["f1"]),
+        "fpr": float(final_metrics["fpr"]),
+        "inference_ms_per_patch": float(final_metrics["ms_per_patch"]),
+        "confusion_matrix": {
+            "tp": int(final_metrics["tp"]),
+            "fp": int(final_metrics["fp"]),
+            "tn": int(final_metrics["tn"]),
+            "fn": int(final_metrics["fn"]),
+        },
         "deployed": deployed,
         "trained": True,
         "auth_blocked": auth_blocked,
